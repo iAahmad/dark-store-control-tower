@@ -1,12 +1,24 @@
 
 import express from "express";
 
+import { requestLogger } from "./middlewares/requestLogger.js";
+import {
+  securityHeaders,
+  corsMiddleware,
+  apiRateLimiter,
+} from "./middlewares/security.js";
+import { notFound } from "./middlewares/notFound.js";
+import { errorHandler } from "./middlewares/errorHandler.js";
+
 const app = express();
 
-// Global middleware
-app.use(express.json());
+app.use(requestLogger);
+app.use(securityHeaders);
+app.use(corsMiddleware);
 
-// Root route
+app.use(express.json({ limit: "1mb" }));
+app.use("/api", apiRateLimiter);
+
 app.get("/", (req, res) => {
   res.status(200).json({
     success: true,
@@ -14,7 +26,6 @@ app.get("/", (req, res) => {
   });
 });
 
-// Health check route
 app.get("/api/v1/health", (req, res) => {
   res.status(200).json({
     success: true,
@@ -22,5 +33,8 @@ app.get("/api/v1/health", (req, res) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+app.use(notFound);
+app.use(errorHandler);
 
 export default app;
