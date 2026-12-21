@@ -9,6 +9,7 @@ import {
 } from "./middlewares/security.js";
 import { notFound } from "./middlewares/notFound.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
+import organizationRoutes from "./modules/organizations/organizations.routes.js";
 
 const app = express();
 
@@ -18,6 +19,7 @@ app.use(corsMiddleware);
 
 app.use(express.json({ limit: "1mb" }));
 app.use("/api", apiRateLimiter);
+app.use("/api/v1/organizations", organizationRoutes);
 
 app.get("/", (req, res) => {
   res.status(200).json({

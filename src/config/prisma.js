@@ -18,3 +18,8 @@ export const connectDatabase = async () => {
 export const disconnectDatabase = async () => {
   await prisma.$disconnect();
 };
+console.log(
+  "[PRISMA CHECK]",
+  "Organization model:",
+  typeof prisma.organization
+);
