@@ -14,6 +14,13 @@ enum OrganizationStatus {
   @@map("organization_status")
 }
 
+enum StoreStatus {
+  ACTIVE
+  INACTIVE
+
+  @@map("store_status")
+}
+
 model Organization {
   id        String             @id @default(uuid()) @db.Uuid
   name      String             @db.VarChar(120)
@@ -51,7 +58,29 @@ model OrganizationCity {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   city         City         @relation(fields: [cityId], references: [id], onDelete: Cascade)
 
+  stores Store[]
+
   @@unique([organizationId, cityId])
   @@index([cityId])
   @@map("organization_cities")
+}
+
+model Store {
+  id                 String      @id @default(uuid()) @db.Uuid
+  organizationCityId String      @map("organization_city_id") @db.Uuid
+  name               String      @db.VarChar(120)
+  code               String      @unique @db.VarChar(50)
+  address            String      @db.VarChar(255)
+  latitude           Float       @db.DoublePrecision
+  longitude          Float       @db.DoublePrecision
+  status             StoreStatus @default(ACTIVE)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organizationCity OrganizationCity @relation(fields: [organizationCityId], references: [id], onDelete: Restrict)
+
+  @@index([organizationCityId])
+  @@index([status])
+  @@map("stores")
 }
