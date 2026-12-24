@@ -1,5 +1,6 @@
 
 import express from "express";
+import serviceZoneRoutes from "./modules/service-zones/service-zones.routes.js";
 
 import { requestLogger } from "./middlewares/requestLogger.js";
 import {
@@ -30,6 +31,8 @@ app.use("/api/v1/cities", cityRoutes);
 
 app.use("/api/v1/organizations", organizationCityRoutes);
 app.use("/api/v1/stores", storeRoutes);
+app.use("/api/v1/stores", storeRoutes);
+app.use("/api/v1/service-zones", serviceZoneRoutes);
 
 app.get("/", (req, res) => {
   res.status(200).json({

@@ -21,6 +21,13 @@ enum StoreStatus {
   @@map("store_status")
 }
 
+enum ServiceZoneStatus {
+  ACTIVE
+  INACTIVE
+
+  @@map("service_zone_status")
+}
+
 model Organization {
   id        String             @id @default(uuid()) @db.Uuid
   name      String             @db.VarChar(120)
@@ -80,7 +87,28 @@ model Store {
 
   organizationCity OrganizationCity @relation(fields: [organizationCityId], references: [id], onDelete: Restrict)
 
+  serviceZones ServiceZone[]
+
   @@index([organizationCityId])
   @@index([status])
   @@map("stores")
+}
+
+model ServiceZone {
+  id      String            @id @default(uuid()) @db.Uuid
+  storeId String            @map("store_id") @db.Uuid
+  name    String            @db.VarChar(120)
+  status  ServiceZoneStatus @default(ACTIVE)
+
+  // PostGIS geometry field
+  boundary Unsupported("geometry(Polygon, 4326)")?
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Restrict)
+
+  @@index([storeId])
+  @@index([status])
+  @@map("service_zones")
 }
