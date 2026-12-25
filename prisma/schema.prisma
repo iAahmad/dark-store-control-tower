@@ -28,6 +28,13 @@ enum ServiceZoneStatus {
   @@map("service_zone_status")
 }
 
+enum ProductStatus {
+  ACTIVE
+  INACTIVE
+
+  @@map("product_status")
+}
+
 model Organization {
   id        String             @id @default(uuid()) @db.Uuid
   name      String             @db.VarChar(120)
@@ -36,7 +43,8 @@ model Organization {
   createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  cities OrganizationCity[]
+  cities   OrganizationCity[]
+  products Product[]
 
   @@map("organizations")
 }
@@ -88,6 +96,7 @@ model Store {
   organizationCity OrganizationCity @relation(fields: [organizationCityId], references: [id], onDelete: Restrict)
 
   serviceZones ServiceZone[]
+  inventories  Inventory[]
 
   @@index([organizationCityId])
   @@index([status])
@@ -111,4 +120,48 @@ model ServiceZone {
   @@index([storeId])
   @@index([status])
   @@map("service_zones")
+}
+
+model Product {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @map("organization_id") @db.Uuid
+  sku            String        @db.VarChar(80)
+  name           String        @db.VarChar(180)
+  description    String?       @db.Text
+  brand          String?       @db.VarChar(100)
+  unit           String        @default("PCS") @db.VarChar(20)
+  price          Decimal       @db.Decimal(10, 2)
+  mrp            Decimal       @db.Decimal(10, 2)
+  status         ProductStatus @default(ACTIVE)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  inventories  Inventory[]
+
+  @@unique([organizationId, sku])
+  @@index([organizationId])
+  @@index([status])
+  @@map("products")
+}
+
+model Inventory {
+  id                String @id @default(uuid()) @db.Uuid
+  storeId           String @map("store_id") @db.Uuid
+  productId         String @map("product_id") @db.Uuid
+  onHand            Int    @default(0) @map("on_hand")
+  reserved          Int    @default(0)
+  lowStockThreshold Int    @default(10) @map("low_stock_threshold")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  store   Store   @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([storeId, productId])
+  @@index([productId])
+  @@index([storeId])
+  @@map("inventories")
 }

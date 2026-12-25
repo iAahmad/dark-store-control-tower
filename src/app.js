@@ -1,6 +1,5 @@
 
 import express from "express";
-import serviceZoneRoutes from "./modules/service-zones/service-zones.routes.js";
 
 import { requestLogger } from "./middlewares/requestLogger.js";
 import {
@@ -15,6 +14,10 @@ import organizationRoutes from "./modules/organizations/organizations.routes.js"
 import cityRoutes from "./modules/cities/cities.routes.js";
 import organizationCityRoutes from "./modules/organization-cities/organization-cities.routes.js";
 import storeRoutes from "./modules/stores/stores.routes.js";
+import serviceZoneRoutes from "./modules/service-zones/service-zones.routes.js";
+import productRoutes from "./modules/products/products.routes.js";
+// import inventoryRoutes from "./modules/inventory/inventory.routes.js";
+
 
 const app = express();
 
@@ -27,12 +30,11 @@ app.use("/api", apiRateLimiter);
 
 app.use("/api/v1/organizations", organizationRoutes);
 app.use("/api/v1/cities", cityRoutes);
-
-
 app.use("/api/v1/organizations", organizationCityRoutes);
 app.use("/api/v1/stores", storeRoutes);
-app.use("/api/v1/stores", storeRoutes);
 app.use("/api/v1/service-zones", serviceZoneRoutes);
+app.use("/api/v1/products", productRoutes);
+// app.use("/api/v1/inventory", inventoryRoutes);
 
 app.get("/", (req, res) => {
   res.status(200).json({
