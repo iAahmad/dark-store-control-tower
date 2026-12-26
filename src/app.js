@@ -1,5 +1,8 @@
 
 import express from "express";
+import swaggerUi from "swagger-ui-express";
+
+import { swaggerSpec } from "./config/swagger.js";
 
 import { requestLogger } from "./middlewares/requestLogger.js";
 import {
@@ -17,7 +20,7 @@ import storeRoutes from "./modules/stores/stores.routes.js";
 import serviceZoneRoutes from "./modules/service-zones/service-zones.routes.js";
 import productRoutes from "./modules/products/products.routes.js";
 import inventoryRoutes from "./modules/inventory/inventory.routes.js";
-
+import orderRoutes from "./modules/orders/order.routes.js";
 
 const app = express();
 
@@ -26,7 +29,14 @@ app.use(securityHeaders);
 app.use(corsMiddleware);
 
 app.use(express.json({ limit: "1mb" }));
+
 app.use("/api", apiRateLimiter);
+
+app.use(
+  "/api-docs",
+  swaggerUi.serve,
+  swaggerUi.setup(swaggerSpec)
+);
 
 app.use("/api/v1/organizations", organizationRoutes);
 app.use("/api/v1/cities", cityRoutes);
@@ -35,6 +45,8 @@ app.use("/api/v1/stores", storeRoutes);
 app.use("/api/v1/service-zones", serviceZoneRoutes);
 app.use("/api/v1/products", productRoutes);
 app.use("/api/v1/inventory", inventoryRoutes);
+app.use("/api/v1/orders", orderRoutes);
+
 
 app.get("/", (req, res) => {
   res.status(200).json({

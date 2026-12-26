@@ -1,10 +1,14 @@
-import * as serviceZoneService from "./service-zones.service.js";
 
-// CREATE SERVICE ZONE
-export const createServiceZone = async (req, res) => {
-  const serviceZone = await serviceZoneService.createServiceZone(
-    req.body
-  );
+import {
+  createServiceZone,
+  getServiceZones,
+  getServiceZoneById,
+  checkServiceability,
+} from "./service-zones.service.js";
+
+// Create service zone
+export const createServiceZoneController = async (req, res) => {
+  const serviceZone = await createServiceZone(req.body);
 
   res.status(201).json({
     success: true,
@@ -13,25 +17,38 @@ export const createServiceZone = async (req, res) => {
   });
 };
 
-// GET ALL SERVICE ZONES
-export const getServiceZones = async (req, res) => {
-  const serviceZones = await serviceZoneService.getServiceZones();
+// Get all service zones
+export const getServiceZonesController = async (req, res) => {
+  const serviceZones = await getServiceZones();
 
   res.status(200).json({
     success: true,
-    results: serviceZones.length,
+    total: serviceZones.length,
     data: serviceZones,
   });
 };
 
-// GET SERVICE ZONE BY ID
-export const getServiceZoneById = async (req, res) => {
-  const serviceZone = await serviceZoneService.getServiceZoneById(
-    req.params.id
-  );
+// Get service zone by ID
+export const getServiceZoneByIdController = async (req, res) => {
+  const serviceZone = await getServiceZoneById(req.params.id);
 
   res.status(200).json({
     success: true,
     data: serviceZone,
+  });
+};
+
+// Check customer location serviceability
+export const checkServiceabilityController = async (req, res) => {
+  const { latitude, longitude } = req.validatedQuery;
+
+  const result = await checkServiceability(latitude, longitude);
+
+  res.status(200).json({
+    success: true,
+    message: result.serviceable
+      ? "Customer location is serviceable"
+      : "Customer location is not serviceable",
+    data: result,
   });
 };

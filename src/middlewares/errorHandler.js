@@ -1,14 +1,21 @@
+
 import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
 
 export const errorHandler = (err, req, res, next) => {
-  const statusCode = err.statusCode || 500;
+  const statusCode =
+    Number.isInteger(err.statusCode) &&
+    err.statusCode >= 400 &&
+    err.statusCode <= 599
+      ? err.statusCode
+      : 500;
 
   const response = {
     success: false,
-    message: err.isOperational
-      ? err.message
-      : "Internal Server Error",
+    message:
+      statusCode === 500 && !err.isOperational
+        ? "Internal Server Error"
+        : err.message,
     statusCode,
     requestId: req.id,
   };

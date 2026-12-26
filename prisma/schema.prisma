@@ -35,6 +35,19 @@ enum ProductStatus {
   @@map("product_status")
 }
 
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  ALLOCATED
+  PACKING
+  READY_FOR_PICKUP
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+
+  @@map("order_status")
+}
+
 model Organization {
   id        String             @id @default(uuid()) @db.Uuid
   name      String             @db.VarChar(120)
@@ -45,6 +58,7 @@ model Organization {
 
   cities   OrganizationCity[]
   products Product[]
+  orders   Order[]
 
   @@map("organizations")
 }
@@ -97,6 +111,7 @@ model Store {
 
   serviceZones ServiceZone[]
   inventories  Inventory[]
+  orders       Order[]
 
   @@index([organizationCityId])
   @@index([status])
@@ -109,7 +124,6 @@ model ServiceZone {
   name    String            @db.VarChar(120)
   status  ServiceZoneStatus @default(ACTIVE)
 
-  // PostGIS geometry field
   boundary Unsupported("geometry(Polygon, 4326)")?
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -139,6 +153,7 @@ model Product {
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   inventories  Inventory[]
+  orderItems   OrderItem[]
 
   @@unique([organizationId, sku])
   @@index([organizationId])
@@ -164,4 +179,83 @@ model Inventory {
   @@index([productId])
   @@index([storeId])
   @@map("inventories")
+}
+
+model Order {
+  id             String  @id @default(uuid()) @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+  storeId        String? @map("store_id") @db.Uuid
+
+  orderNumber String      @map("order_number") @db.VarChar(50)
+  status      OrderStatus @default(PENDING)
+
+  customerName  String @map("customer_name") @db.VarChar(120)
+  customerPhone String @map("customer_phone") @db.VarChar(20)
+
+  deliveryAddress   String @map("delivery_address") @db.VarChar(500)
+  deliveryLatitude  Float? @map("delivery_latitude") @db.DoublePrecision
+  deliveryLongitude Float? @map("delivery_longitude") @db.DoublePrecision
+
+  subtotal    Decimal @default(0) @db.Decimal(10, 2)
+  deliveryFee Decimal @default(0) @map("delivery_fee") @db.Decimal(10, 2)
+  discount    Decimal @default(0) @db.Decimal(10, 2)
+  total       Decimal @default(0) @db.Decimal(10, 2)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  store        Store?       @relation(fields: [storeId], references: [id], onDelete: Restrict)
+
+  items         OrderItem[]
+  statusHistory OrderStatusHistory[]
+
+  @@unique([organizationId, orderNumber])
+  @@index([organizationId])
+  @@index([storeId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id        String @id @default(uuid()) @db.Uuid
+  orderId   String @map("order_id") @db.Uuid
+  productId String @map("product_id") @db.Uuid
+
+  productName String @map("product_name") @db.VarChar(180)
+  sku         String @db.VarChar(80)
+  unit        String @db.VarChar(20)
+
+  quantity   Int
+  unitPrice  Decimal @map("unit_price") @db.Decimal(10, 2)
+  totalPrice Decimal @map("total_price") @db.Decimal(10, 2)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+model OrderStatusHistory {
+  id      String @id @default(uuid()) @db.Uuid
+  orderId String @map("order_id") @db.Uuid
+
+  fromStatus OrderStatus? @map("from_status")
+  toStatus   OrderStatus  @map("to_status")
+
+  note      String? @db.VarChar(500)
+  changedBy String? @map("changed_by") @db.Uuid
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("order_status_history")
 }

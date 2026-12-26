@@ -1,3 +1,4 @@
+
 import { randomUUID } from "node:crypto";
 
 import { prisma } from "../../config/prisma.js";
@@ -22,13 +23,12 @@ const validateStore = async (storeId) => {
   return store;
 };
 
-
+// Create a new service zone
 export const createServiceZone = async (data) => {
   await validateStore(data.storeId);
 
   const geometryJson = JSON.stringify(data.boundary);
 
-  
   const geometryCheck = await prisma.$queryRaw`
     SELECT
       ST_IsValid(geometry) AS "isValid",
@@ -85,6 +85,7 @@ export const createServiceZone = async (data) => {
   return result[0];
 };
 
+// Get all service zones
 export const getServiceZones = async () => {
   return prisma.$queryRaw`
     SELECT
@@ -100,7 +101,7 @@ export const getServiceZones = async () => {
   `;
 };
 
-
+// Get service zone by ID
 export const getServiceZoneById = async (id) => {
   const result = await prisma.$queryRaw`
     SELECT
@@ -120,4 +121,45 @@ export const getServiceZoneById = async (id) => {
   }
 
   return result[0];
+};
+
+// Check whether customer location is serviceable
+export const checkServiceability = async (latitude, longitude) => {
+  const matchingStores = await prisma.$queryRaw`
+    SELECT DISTINCT ON (s.id)
+      s.id AS "storeId",
+      s.name AS "storeName",
+      s.code AS "storeCode",
+      s.address AS "storeAddress",
+      s.latitude,
+      s.longitude,
+      z.id AS "serviceZoneId",
+      z.name AS "serviceZoneName"
+
+    FROM service_zones z
+
+    INNER JOIN stores s
+      ON s.id = z.store_id
+
+    WHERE
+      s.status = 'ACTIVE'::store_status
+      AND z.status = 'ACTIVE'::service_zone_status
+      AND z.boundary IS NOT NULL
+
+      AND ST_Covers(
+        z.boundary,
+        ST_SetSRID(
+          ST_MakePoint(${longitude}, ${latitude}),
+          4326
+        )
+      )
+
+    ORDER BY s.id, z.created_at DESC
+  `;
+
+  return {
+    serviceable: matchingStores.length > 0,
+    totalStores: matchingStores.length,
+    stores: matchingStores,
+  };
 };
