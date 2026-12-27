@@ -1,3 +1,4 @@
+
 import {
   before,
   after,
@@ -7,7 +8,12 @@ import {
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-import { connectRedis, disconnectRedis } from "../src/config/redis.js";
+import {
+  connectRedis,
+  disconnectRedis,
+  redisClient,
+} from "../src/config/redis.js";
+
 import {
   getCache,
   setCache,
@@ -30,6 +36,8 @@ after(async () => {
 
   await disconnectRedis();
 });
+
+// Existing Redis cache tests
 
 test("Redis cache operations", async (t) => {
   await t.test("should save and retrieve data", async () => {
@@ -83,5 +91,42 @@ test("Redis cache operations", async (t) => {
     await new Promise((resolve) => setTimeout(resolve, 1500));
 
     assert.equal(await getCache(key), null);
+  });
+});
+
+// Redis failure handling tests
+
+test("Redis failure handling", async (t) => {
+  await t.test("should return null when Redis GET fails", async (t) => {
+    t.mock.method(redisClient, "get", async () => {
+      throw new Error("Simulated Redis GET failure");
+    });
+
+    const result = await getCache("test:failure:get");
+
+    assert.equal(result, null);
+  });
+
+  await t.test("should return false when Redis SET fails", async (t) => {
+    t.mock.method(redisClient, "set", async () => {
+      throw new Error("Simulated Redis SET failure");
+    });
+
+    const result = await setCache(
+      "test:failure:set",
+      { value: 1 }
+    );
+
+    assert.equal(result, false);
+  });
+
+  await t.test("should return false when Redis DELETE fails", async (t) => {
+    t.mock.method(redisClient, "del", async () => {
+      throw new Error("Simulated Redis DELETE failure");
+    });
+
+    const result = await deleteCache("test:failure:delete");
+
+    assert.equal(result, false);
   });
 });
