@@ -2,6 +2,17 @@
 import { Prisma } from "../../../generated/prisma/client.ts";
 import { prisma } from "../../config/prisma.js";
 import AppError from "../../utils/AppError.js";
+import {
+  getCache,
+  setCache,
+  deleteCache,
+} from "../../utils/cache.js";
+
+const STORE_LIST_CACHE_KEY = "stores:list:v1";
+const STORE_CACHE_PREFIX = "stores:detail:v1";
+const STORE_CACHE_TTL = 60;
+
+const getStoreCacheKey = (id) => `${STORE_CACHE_PREFIX}:${id}`;
 
 const validateOrganizationCity = async (organizationCityId) => {
   const association = await prisma.organizationCity.findUnique({
@@ -30,7 +41,7 @@ export const createStore = async (data) => {
   await validateOrganizationCity(data.organizationCityId);
 
   try {
-    return await prisma.store.create({
+    const store = await prisma.store.create({
       data,
       include: {
         organizationCity: {
@@ -41,6 +52,10 @@ export const createStore = async (data) => {
         },
       },
     });
+
+    await deleteCache(STORE_LIST_CACHE_KEY);
+
+    return store;
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -54,7 +69,13 @@ export const createStore = async (data) => {
 };
 
 export const getStores = async () => {
-  return prisma.store.findMany({
+  const cachedStores = await getCache(STORE_LIST_CACHE_KEY);
+
+  if (cachedStores !== null) {
+    return cachedStores;
+  }
+
+  const stores = await prisma.store.findMany({
     include: {
       organizationCity: {
         include: {
@@ -67,9 +88,20 @@ export const getStores = async () => {
       createdAt: "desc",
     },
   });
+
+  await setCache(STORE_LIST_CACHE_KEY, stores, STORE_CACHE_TTL);
+
+  return stores;
 };
 
 export const getStoreById = async (id) => {
+  const cacheKey = getStoreCacheKey(id);
+  const cachedStore = await getCache(cacheKey);
+
+  if (cachedStore !== null) {
+    return cachedStore;
+  }
+
   const store = await prisma.store.findUnique({
     where: { id },
     include: {
@@ -86,6 +118,8 @@ export const getStoreById = async (id) => {
     throw new AppError("Store not found", 404);
   }
 
+  await setCache(cacheKey, store, STORE_CACHE_TTL);
+
   return store;
 };
 
@@ -97,7 +131,7 @@ export const updateStore = async (id, data) => {
   }
 
   try {
-    return await prisma.store.update({
+    const store = await prisma.store.update({
       where: { id },
       data,
       include: {
@@ -109,6 +143,13 @@ export const updateStore = async (id, data) => {
         },
       },
     });
+
+    await deleteCache(
+      STORE_LIST_CACHE_KEY,
+      getStoreCacheKey(id)
+    );
+
+    return store;
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -128,10 +169,17 @@ export const deactivateStore = async (id) => {
     throw new AppError("Store is already inactive", 400);
   }
 
-  return prisma.store.update({
+  const updatedStore = await prisma.store.update({
     where: { id },
     data: {
       status: "INACTIVE",
     },
   });
+
+  await deleteCache(
+    STORE_LIST_CACHE_KEY,
+    getStoreCacheKey(id)
+  );
+
+  return updatedStore;
 };
