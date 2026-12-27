@@ -7,6 +7,22 @@ import { randomUUID } from "node:crypto";
 import app from "../src/app.js";
 import { prisma } from "../src/config/prisma.js";
 
+import {
+  connectRedis,
+  disconnectRedis,
+} from "../src/config/redis.js";
+
+import {
+  getCache,
+  setCache,
+  deleteCache,
+} from "../src/utils/cache.js";
+
+import {
+  inventoryDetailCacheKey,
+  storeInventoryCacheKey,
+} from "../src/modules/inventory/inventory.cache.js";
+
 describe("Inventory API", () => {
   let organization;
   let city;
@@ -19,6 +35,9 @@ describe("Inventory API", () => {
   const missingId = "00000000-0000-4000-8000-000000000000";
 
   before(async () => {
+    await prisma.$connect();
+    await connectRedis();
+
     organization = await prisma.organization.create({
       data: {
         name: `Inventory Test Org ${uniqueId}`,
@@ -65,6 +84,13 @@ describe("Inventory API", () => {
   });
 
   after(async () => {
+    if (inventoryId && store) {
+      await deleteCache(
+        inventoryDetailCacheKey(inventoryId),
+        storeInventoryCacheKey(store.id)
+      );
+    }
+
     if (inventoryId) {
       await prisma.inventory.deleteMany({
         where: { id: inventoryId },
@@ -107,8 +133,13 @@ describe("Inventory API", () => {
       });
     }
 
+    await disconnectRedis();
     await prisma.$disconnect();
   });
+
+  // ============================================
+  // INVENTORY CRUD TESTS
+  // ============================================
 
   it("should create inventory", async () => {
     const response = await request(app)
@@ -159,6 +190,7 @@ describe("Inventory API", () => {
 
     assert.equal(response.status, 200);
     assert.equal(response.body.success, true);
+
     assert.ok(
       response.body.data.some((item) => item.id === inventoryId)
     );
@@ -177,6 +209,10 @@ describe("Inventory API", () => {
     assert.equal(response.body.data.onHand, 30);
     assert.equal(response.body.data.lowStockThreshold, 8);
   });
+
+  // ============================================
+  // STOCK RESERVATION TESTS
+  // ============================================
 
   it("should reserve stock", async () => {
     const response = await request(app)
@@ -226,12 +262,193 @@ describe("Inventory API", () => {
     assert.equal(response.body.success, false);
   });
 
+  // ============================================
+  // INVENTORY CACHE INVALIDATION TESTS
+  // ============================================
+
+  it("should invalidate inventory caches after stock update", async () => {
+    const detailKey = inventoryDetailCacheKey(inventoryId);
+    const storeKey = storeInventoryCacheKey(store.id);
+
+    assert.equal(
+      await setCache(detailKey, {
+        id: inventoryId,
+        onHand: 30,
+        reserved: 0,
+      }),
+      true
+    );
+
+    assert.equal(
+      await setCache(storeKey, [
+        {
+          id: inventoryId,
+          onHand: 30,
+          reserved: 0,
+        },
+      ]),
+      true
+    );
+
+    const response = await request(app)
+      .patch(`/api/v1/inventory/${inventoryId}`)
+      .send({
+        onHand: 29,
+      });
+
+    assert.equal(response.status, 200);
+    assert.equal(await getCache(detailKey), null);
+    assert.equal(await getCache(storeKey), null);
+  });
+
+  it("should invalidate and refresh inventory caches after stock reservation", async () => {
+    const detailKey = inventoryDetailCacheKey(inventoryId);
+    const storeKey = storeInventoryCacheKey(store.id);
+
+    assert.equal(
+      await setCache(detailKey, {
+        id: inventoryId,
+        onHand: 29,
+        reserved: 0,
+      }),
+      true
+    );
+
+    assert.equal(
+      await setCache(storeKey, [
+        {
+          id: inventoryId,
+          onHand: 29,
+          reserved: 0,
+        },
+      ]),
+      true
+    );
+
+    const response = await request(app)
+      .post(`/api/v1/inventory/${inventoryId}/reserve`)
+      .send({
+        quantity: 2,
+      });
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.data.reserved, 2);
+    assert.equal(response.body.data.available, 27);
+
+    // Detail cache is refreshed with updated data.
+    const cachedInventory = await getCache(detailKey);
+
+    assert.notEqual(cachedInventory, null);
+    assert.equal(cachedInventory.reserved, 2);
+    assert.equal(cachedInventory.available, 27);
+
+    // Store inventory cache is invalidated.
+    assert.equal(await getCache(storeKey), null);
+  });
+
+  it("should invalidate and refresh inventory caches after stock release", async () => {
+    const detailKey = inventoryDetailCacheKey(inventoryId);
+    const storeKey = storeInventoryCacheKey(store.id);
+
+    assert.equal(
+      await setCache(detailKey, {
+        id: inventoryId,
+        onHand: 29,
+        reserved: 2,
+      }),
+      true
+    );
+
+    assert.equal(
+      await setCache(storeKey, [
+        {
+          id: inventoryId,
+          onHand: 29,
+          reserved: 2,
+        },
+      ]),
+      true
+    );
+
+    const response = await request(app)
+      .post(`/api/v1/inventory/${inventoryId}/release`)
+      .send({
+        quantity: 2,
+      });
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.data.reserved, 0);
+    assert.equal(response.body.data.available, 29);
+
+    // Detail cache is refreshed with updated data.
+    const cachedInventory = await getCache(detailKey);
+
+    assert.notEqual(cachedInventory, null);
+    assert.equal(cachedInventory.reserved, 0);
+    assert.equal(cachedInventory.available, 29);
+
+    // Store inventory cache is invalidated.
+    assert.equal(await getCache(storeKey), null);
+  });
+
+  // ============================================
+  // CONCURRENT RESERVATION TEST
+  // ============================================
+
+  it("should prevent overselling during concurrent stock reservations", async () => {
+    const requests = await Promise.all([
+      request(app)
+        .post(`/api/v1/inventory/${inventoryId}/reserve`)
+        .send({
+          quantity: 20,
+        }),
+
+      request(app)
+        .post(`/api/v1/inventory/${inventoryId}/reserve`)
+        .send({
+          quantity: 20,
+        }),
+    ]);
+
+    const statuses = requests
+      .map((response) => response.status)
+      .sort((a, b) => a - b);
+
+    assert.deepEqual(statuses, [200, 409]);
+
+    const updatedInventory = await prisma.inventory.findUnique({
+      where: { id: inventoryId },
+    });
+
+    assert.equal(updatedInventory.reserved, 20);
+
+    assert.ok(
+      updatedInventory.reserved <= updatedInventory.onHand
+    );
+
+    // Restore inventory state for the remaining tests.
+    const releaseResponse = await request(app)
+      .post(`/api/v1/inventory/${inventoryId}/release`)
+      .send({
+        quantity: 20,
+      });
+
+    assert.equal(releaseResponse.status, 200);
+    assert.equal(releaseResponse.body.data.reserved, 0);
+  });
+
+  // ============================================
+  // LOW STOCK TEST
+  // ============================================
+
   it("should detect low stock", async () => {
-    await request(app)
+    const updateResponse = await request(app)
       .patch(`/api/v1/inventory/${inventoryId}`)
       .send({
         onHand: 4,
       });
+
+    assert.equal(updateResponse.status, 200);
 
     const response = await request(app)
       .get(`/api/v1/inventory/store/${store.id}`);
@@ -240,6 +457,10 @@ describe("Inventory API", () => {
     assert.equal(response.body.data[0].available, 4);
     assert.equal(response.body.data[0].isLowStock, true);
   });
+
+  // ============================================
+  // VALIDATION TESTS
+  // ============================================
 
   it("should reject negative stock quantity", async () => {
     const response = await request(app)

@@ -7,6 +7,17 @@ import { randomUUID } from "node:crypto";
 import app from "../src/app.js";
 import { prisma } from "../src/config/prisma.js";
 
+import {
+  connectRedis,
+  disconnectRedis,
+} from "../src/config/redis.js";
+
+import {
+  getCache,
+  setCache,
+  deleteCache,
+} from "../src/utils/cache.js";
+
 describe("Orders API", () => {
   let organization;
   let city;
@@ -19,6 +30,12 @@ describe("Orders API", () => {
 
   const uniqueId = randomUUID();
   const missingId = "00000000-0000-4000-8000-000000000000";
+
+  const inventoryDetailCacheKey = (id) =>
+    `inventory:detail:v1:${id}`;
+
+  const storeInventoryCacheKey = (id) =>
+    `inventory:store:v1:${id}`;
 
   const orderPayload = () => ({
     organizationId: organization.id,
@@ -57,6 +74,9 @@ describe("Orders API", () => {
   };
 
   before(async () => {
+    await prisma.$connect();
+    await connectRedis();
+
     organization = await prisma.organization.create({
       data: {
         name: `Order Test Org ${uniqueId}`,
@@ -146,6 +166,11 @@ describe("Orders API", () => {
     }
 
     if (inventory) {
+      await deleteCache(
+        inventoryDetailCacheKey(inventory.id),
+        storeInventoryCacheKey(store.id)
+      );
+
       await prisma.inventory.deleteMany({
         where: { id: inventory.id },
       });
@@ -188,6 +213,7 @@ describe("Orders API", () => {
       });
     }
 
+    await disconnectRedis();
     await prisma.$disconnect();
   });
 
@@ -269,14 +295,8 @@ describe("Orders API", () => {
     const payload = orderPayload();
 
     payload.items = [
-      {
-        productId: product.id,
-        quantity: 1,
-      },
-      {
-        productId: product.id,
-        quantity: 2,
-      },
+      { productId: product.id, quantity: 1 },
+      { productId: product.id, quantity: 2 },
     ];
 
     const response = await request(app)
@@ -289,7 +309,6 @@ describe("Orders API", () => {
 
   it("should reject an order with invalid quantity", async () => {
     const payload = orderPayload();
-
     payload.items[0].quantity = 0;
 
     const response = await request(app)
@@ -302,7 +321,6 @@ describe("Orders API", () => {
 
   it("should reject an order with an invalid organization ID", async () => {
     const payload = orderPayload();
-
     payload.organizationId = "invalid-id";
 
     const response = await request(app)
@@ -314,7 +332,6 @@ describe("Orders API", () => {
 
   it("should reject an order when inventory is insufficient", async () => {
     const payload = orderPayload();
-
     payload.items[0].quantity = 19;
 
     const response = await request(app)
@@ -369,7 +386,6 @@ describe("Orders API", () => {
 
     assert.equal(response.status, 200);
     assert.equal(response.body.success, true);
-
     assert.equal(response.body.data.id, createdOrderId);
 
     assert.equal(
@@ -403,7 +419,6 @@ describe("Orders API", () => {
 
     assert.equal(response.status, 200);
     assert.equal(response.body.success, true);
-
     assert.ok(Array.isArray(response.body.data));
 
     assert.ok(
@@ -564,40 +579,6 @@ describe("Orders API", () => {
     assert.equal(history[1].note, "Customer requested cancellation");
   });
 
-it("should reject cancellation of a delivered order", async () => {
-  const order = await createTestOrder();
-
-  const statuses = [
-    "CONFIRMED",
-    "ALLOCATED",
-    "PACKING",
-    "READY_FOR_PICKUP",
-    "OUT_FOR_DELIVERY",
-    "DELIVERED",
-  ];
-
-  for (const status of statuses) {
-    const response = await request(app)
-      .patch(`/api/v1/orders/${order.id}/status`)
-      .send({ status });
-
-    assert.equal(response.status, 200);
-    assert.equal(response.body.data.status, status);
-  }
-
-  const cancelResponse = await request(app)
-    .post(`/api/v1/orders/${order.id}/cancel`)
-    .send({});
-
-  assert.equal(cancelResponse.status, 409);
-
-  const unchangedOrder = await prisma.order.findUnique({
-    where: { id: order.id },
-  });
-
-  assert.equal(unchangedOrder.status, "DELIVERED");
-});
-
   it("should reject cancellation of a delivered order", async () => {
     const order = await createTestOrder();
 
@@ -619,9 +600,9 @@ it("should reject cancellation of a delivered order", async () => {
       assert.equal(response.body.data.status, status);
     }
 
-  const cancelResponse = await request(app)
-  .post(`/api/v1/orders/${order.id}/cancel`)
-  .send({});
+    const cancelResponse = await request(app)
+      .post(`/api/v1/orders/${order.id}/cancel`)
+      .send({});
 
     assert.equal(cancelResponse.status, 409);
 
@@ -630,5 +611,78 @@ it("should reject cancellation of a delivered order", async () => {
     });
 
     assert.equal(unchangedOrder.status, "DELIVERED");
+  });
+
+  // ============================================
+  // ORDER INVENTORY CACHE INVALIDATION TESTS
+  // ============================================
+
+  it("should invalidate inventory caches after order creation", async () => {
+    const detailKey = inventoryDetailCacheKey(inventory.id);
+    const storeKey = storeInventoryCacheKey(store.id);
+
+    await setCache(detailKey, {
+      id: inventory.id,
+      onHand: 20,
+      reserved: 0,
+    });
+
+    await setCache(storeKey, [
+      {
+        id: inventory.id,
+        productId: product.id,
+        onHand: 20,
+        reserved: 0,
+      },
+    ]);
+
+    assert.ok(await getCache(detailKey));
+    assert.ok(await getCache(storeKey));
+
+    const order = await createTestOrder(1);
+
+    assert.ok(order.id);
+
+    assert.equal(await getCache(detailKey), null);
+    assert.equal(await getCache(storeKey), null);
+  });
+
+  it("should invalidate inventory caches after order cancellation", async () => {
+    const detailKey = inventoryDetailCacheKey(inventory.id);
+    const storeKey = storeInventoryCacheKey(store.id);
+
+    const order = await createTestOrder(1);
+
+    assert.ok(order.id);
+
+    await setCache(detailKey, {
+      id: inventory.id,
+      onHand: 20,
+      reserved: 1,
+    });
+
+    await setCache(storeKey, [
+      {
+        id: inventory.id,
+        productId: product.id,
+        onHand: 20,
+        reserved: 1,
+      },
+    ]);
+
+    assert.ok(await getCache(detailKey));
+    assert.ok(await getCache(storeKey));
+
+    const response = await request(app)
+      .post(`/api/v1/orders/${order.id}/cancel`)
+      .send({
+        note: "Testing inventory cache invalidation",
+      });
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.data.status, "CANCELLED");
+
+    assert.equal(await getCache(detailKey), null);
+    assert.equal(await getCache(storeKey), null);
   });
 });

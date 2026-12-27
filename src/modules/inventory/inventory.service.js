@@ -1,6 +1,17 @@
 
 import { prisma } from "../../config/prisma.js";
 import AppError from "../../utils/AppError.js";
+import {
+  getCache,
+  setCache,
+} from "../../utils/cache.js";
+import {
+  inventoryDetailCacheKey,
+  storeInventoryCacheKey,
+  invalidateInventoryCache,
+} from "./inventory.cache.js";
+
+const CACHE_TTL = 30;
 
 export const createInventory = async (data) => {
   const [store, product] = await Promise.all([
@@ -23,7 +34,7 @@ export const createInventory = async (data) => {
   }
 
   try {
-    return await prisma.inventory.create({
+    const inventory = await prisma.inventory.create({
       data: {
         storeId: data.storeId,
         productId: data.productId,
@@ -32,21 +43,20 @@ export const createInventory = async (data) => {
       },
       include: {
         product: {
-          select: {
-            id: true,
-            sku: true,
-            name: true,
-          },
+          select: { id: true, sku: true, name: true },
         },
         store: {
-          select: {
-            id: true,
-            name: true,
-            code: true,
-          },
+          select: { id: true, name: true, code: true },
         },
       },
     });
+
+    await invalidateInventoryCache({
+      inventoryIds: [inventory.id],
+      storeIds: [inventory.storeId],
+    });
+
+    return inventory;
   } catch (error) {
     if (error.code === "P2002") {
       throw new AppError(
@@ -54,29 +64,27 @@ export const createInventory = async (data) => {
         409
       );
     }
-
     throw error;
   }
 };
 
 export const getInventory = async (id) => {
+  const cacheKey = inventoryDetailCacheKey(id);
+
+  const cachedInventory = await getCache(cacheKey);
+
+  if (cachedInventory !== null) {
+    return cachedInventory;
+  }
+
   const inventory = await prisma.inventory.findUnique({
     where: { id },
     include: {
       product: {
-        select: {
-          id: true,
-          sku: true,
-          name: true,
-          price: true,
-        },
+        select: { id: true, sku: true, name: true, price: true },
       },
       store: {
-        select: {
-          id: true,
-          name: true,
-          code: true,
-        },
+        select: { id: true, name: true, code: true },
       },
     },
   });
@@ -85,10 +93,14 @@ export const getInventory = async (id) => {
     throw new AppError("Inventory not found", 404);
   }
 
-  return {
+  const result = {
     ...inventory,
     available: inventory.onHand - inventory.reserved,
   };
+
+  await setCache(cacheKey, result, CACHE_TTL);
+
+  return result;
 };
 
 export const getStoreInventory = async (storeId) => {
@@ -99,6 +111,14 @@ export const getStoreInventory = async (storeId) => {
 
   if (!store) {
     throw new AppError("Store not found", 404);
+  }
+
+  const cacheKey = storeInventoryCacheKey(storeId);
+
+  const cachedInventory = await getCache(cacheKey);
+
+  if (cachedInventory !== null) {
+    return cachedInventory;
   }
 
   const inventory = await prisma.inventory.findMany({
@@ -114,16 +134,22 @@ export const getStoreInventory = async (storeId) => {
         },
       },
     },
-    orderBy: {
-      updatedAt: "desc",
-    },
+    orderBy: { updatedAt: "desc" },
   });
 
-  return inventory.map((item) => ({
-    ...item,
-    available: item.onHand - item.reserved,
-    isLowStock: item.onHand - item.reserved <= item.lowStockThreshold,
-  }));
+  const result = inventory.map((item) => {
+    const available = item.onHand - item.reserved;
+
+    return {
+      ...item,
+      available,
+      isLowStock: available <= item.lowStockThreshold,
+    };
+  });
+
+  await setCache(cacheKey, result, CACHE_TTL);
+
+  return result;
 };
 
 export const updateInventory = async (id, data) => {
@@ -155,9 +181,16 @@ export const updateInventory = async (id, data) => {
     );
   }
 
-  return prisma.inventory.findUnique({
+  const updatedInventory = await prisma.inventory.findUnique({
     where: { id },
   });
+
+  await invalidateInventoryCache({
+    inventoryIds: [id],
+    storeIds: [updatedInventory.storeId],
+  });
+
+  return updatedInventory;
 };
 
 export const reserveStock = async (id, quantity) => {
@@ -181,6 +214,16 @@ export const reserveStock = async (id, quantity) => {
 
     throw new AppError("Insufficient available stock", 409);
   }
+
+  const inventory = await prisma.inventory.findUnique({
+    where: { id },
+    select: { id: true, storeId: true },
+  });
+
+  await invalidateInventoryCache({
+    inventoryIds: [id],
+    storeIds: [inventory.storeId],
+  });
 
   return getInventory(id);
 };
@@ -209,6 +252,16 @@ export const releaseStock = async (id, quantity) => {
       400
     );
   }
+
+  const inventory = await prisma.inventory.findUnique({
+    where: { id },
+    select: { id: true, storeId: true },
+  });
+
+  await invalidateInventoryCache({
+    inventoryIds: [id],
+    storeIds: [inventory.storeId],
+  });
 
   return getInventory(id);
 };
