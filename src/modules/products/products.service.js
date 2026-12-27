@@ -2,6 +2,18 @@
 import { Prisma } from "../../../generated/prisma/client.ts";
 import { prisma } from "../../config/prisma.js";
 import AppError from "../../utils/AppError.js";
+import {
+  getCache,
+  setCache,
+  deleteCache,
+} from "../../utils/cache.js";
+
+const PRODUCT_LIST_CACHE_KEY = "products:list:v1";
+const PRODUCT_DETAIL_CACHE_PREFIX = "products:detail:v1";
+const PRODUCT_CACHE_TTL = 60;
+
+const getProductDetailCacheKey = (id) =>
+  `${PRODUCT_DETAIL_CACHE_PREFIX}:${id}`;
 
 // Validate organization
 const validateOrganization = async (organizationId) => {
@@ -30,6 +42,17 @@ const validateProductPricing = (price, mrp) => {
   }
 };
 
+// Invalidate product caches
+const invalidateProductCaches = async (id = null) => {
+  const keys = [PRODUCT_LIST_CACHE_KEY];
+
+  if (id) {
+    keys.push(getProductDetailCacheKey(id));
+  }
+
+  await deleteCache(...keys);
+};
+
 // Create product
 export const createProduct = async (data) => {
   await validateOrganization(data.organizationId);
@@ -37,12 +60,16 @@ export const createProduct = async (data) => {
   validateProductPricing(data.price, data.mrp);
 
   try {
-    return await prisma.product.create({
+    const product = await prisma.product.create({
       data,
       include: {
         organization: true,
       },
     });
+
+    await invalidateProductCaches();
+
+    return product;
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -60,7 +87,13 @@ export const createProduct = async (data) => {
 
 // Get all products
 export const getProducts = async () => {
-  return prisma.product.findMany({
+  const cachedProducts = await getCache(PRODUCT_LIST_CACHE_KEY);
+
+  if (cachedProducts !== null) {
+    return cachedProducts;
+  }
+
+  const products = await prisma.product.findMany({
     include: {
       organization: true,
     },
@@ -68,10 +101,26 @@ export const getProducts = async () => {
       createdAt: "desc",
     },
   });
+
+  await setCache(
+    PRODUCT_LIST_CACHE_KEY,
+    products,
+    PRODUCT_CACHE_TTL
+  );
+
+  return products;
 };
 
 // Get product by ID
 export const getProductById = async (id) => {
+  const cacheKey = getProductDetailCacheKey(id);
+
+  const cachedProduct = await getCache(cacheKey);
+
+  if (cachedProduct !== null) {
+    return cachedProduct;
+  }
+
   const product = await prisma.product.findUnique({
     where: { id },
     include: {
@@ -82,6 +131,8 @@ export const getProductById = async (id) => {
   if (!product) {
     throw new AppError("Product not found", 404);
   }
+
+  await setCache(cacheKey, product, PRODUCT_CACHE_TTL);
 
   return product;
 };
@@ -96,13 +147,17 @@ export const updateProduct = async (id, data) => {
   validateProductPricing(updatedPrice, updatedMrp);
 
   try {
-    return await prisma.product.update({
+    const updatedProduct = await prisma.product.update({
       where: { id },
       data,
       include: {
         organization: true,
       },
     });
+
+    await invalidateProductCaches(id);
+
+    return updatedProduct;
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -126,10 +181,14 @@ export const deactivateProduct = async (id) => {
     throw new AppError("Product is already inactive", 400);
   }
 
-  return prisma.product.update({
+  const updatedProduct = await prisma.product.update({
     where: { id },
     data: {
       status: "INACTIVE",
     },
   });
+
+  await invalidateProductCaches(id);
+
+  return updatedProduct;
 };
