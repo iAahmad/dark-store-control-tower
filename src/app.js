@@ -3,6 +3,9 @@ import express from "express";
 import swaggerUi from "swagger-ui-express";
 
 import { swaggerSpec } from "./config/swagger.js";
+import { prisma } from "./config/prisma.js";
+import { redisClient } from "./config/redis.js";
+import { logger } from "./config/logger.js";
 
 import { requestLogger } from "./middlewares/requestLogger.js";
 import {
@@ -24,6 +27,10 @@ import orderRoutes from "./modules/orders/order.routes.js";
 
 const app = express();
 
+// Application lifecycle state
+app.locals.isShuttingDown = false;
+
+// Global middleware
 app.use(requestLogger);
 app.use(securityHeaders);
 app.use(corsMiddleware);
@@ -32,12 +39,14 @@ app.use(express.json({ limit: "1mb" }));
 
 app.use("/api", apiRateLimiter);
 
+// Swagger documentation
 app.use(
   "/api-docs",
   swaggerUi.serve,
   swaggerUi.setup(swaggerSpec)
 );
 
+// API routes
 app.use("/api/v1/organizations", organizationRoutes);
 app.use("/api/v1/cities", cityRoutes);
 app.use("/api/v1/organizations", organizationCityRoutes);
@@ -47,7 +56,7 @@ app.use("/api/v1/products", productRoutes);
 app.use("/api/v1/inventory", inventoryRoutes);
 app.use("/api/v1/orders", orderRoutes);
 
-
+// Root route
 app.get("/", (req, res) => {
   res.status(200).json({
     success: true,
@@ -55,6 +64,7 @@ app.get("/", (req, res) => {
   });
 });
 
+// Liveness check: API server is running
 app.get("/api/v1/health", (req, res) => {
   res.status(200).json({
     success: true,
@@ -63,6 +73,54 @@ app.get("/api/v1/health", (req, res) => {
   });
 });
 
+// Readiness check: PostgreSQL and Redis are available
+app.get("/api/v1/health/ready", async (req, res) => {
+  // Reject readiness immediately during shutdown.
+  if (app.locals.isShuttingDown) {
+    return res.status(503).json({
+      success: false,
+      message: "Service is shutting down",
+      checks: {
+        postgres: "unknown",
+        redis: "unknown",
+      },
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  const results = await Promise.allSettled([
+    prisma.$queryRaw`SELECT 1`,
+    redisClient.ping(),
+  ]);
+
+  const postgresReady = results[0].status === "fulfilled";
+  const redisReady = results[1].status === "fulfilled";
+
+  const checks = {
+    postgres: postgresReady ? "ok" : "unavailable",
+    redis: redisReady ? "ok" : "unavailable",
+  };
+
+  const isReady = postgresReady && redisReady;
+
+  if (!isReady) {
+    logger.error(
+      { checks, requestId: req.id },
+      "Service readiness check failed"
+    );
+  }
+
+  return res.status(isReady ? 200 : 503).json({
+    success: isReady,
+    message: isReady
+      ? "Service is ready"
+      : "Service dependencies are not ready",
+    checks,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// 404 and centralized error handling
 app.use(notFound);
 app.use(errorHandler);
 

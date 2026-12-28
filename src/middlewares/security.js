@@ -4,7 +4,16 @@ import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import { env } from "../config/env.js";
 
-export const securityHeaders = helmet();
+export const securityHeaders = helmet({
+  strictTransportSecurity:
+    env.NODE_ENV === "production"
+      ? {
+          maxAge: 31536000,
+          includeSubDomains: true,
+          preload: false,
+        }
+      : false,
+});
 
 export const corsMiddleware = cors({
   origin: env.FRONTEND_URL,

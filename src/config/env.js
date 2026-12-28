@@ -16,7 +16,7 @@ const envSchema = z.object({
 
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
-    .default("debug"),
+    .optional(),
 
   DATABASE_URL: z.string().url(),
 
@@ -31,4 +31,15 @@ if (!parsedEnv.success) {
   process.exit(1);
 }
 
-export const env = parsedEnv.data;
+const config = parsedEnv.data;
+
+export const env = {
+  ...config,
+  LOG_LEVEL:
+    config.LOG_LEVEL ??
+    (config.NODE_ENV === "production"
+      ? "info"
+      : config.NODE_ENV === "test"
+        ? "silent"
+        : "debug"),
+};
