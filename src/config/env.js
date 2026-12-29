@@ -19,8 +19,20 @@ const envSchema = z.object({
     .optional(),
 
   DATABASE_URL: z.string().url(),
-
   REDIS_URL: z.string().url(),
+
+  ACCESS_TOKEN_SECRET: z
+    .string()
+    .regex(/^[a-fA-F0-9]{64,}$/, "ACCESS_TOKEN_SECRET must be at least 32 bytes in hexadecimal"),
+
+  ACCESS_TOKEN_TTL: z.string().default("15m"),
+
+  REFRESH_TOKEN_TTL_DAYS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(90)
+    .default(30),
 });
 
 const parsedEnv = envSchema.safeParse(process.env);

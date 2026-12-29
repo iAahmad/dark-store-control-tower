@@ -24,6 +24,8 @@ import serviceZoneRoutes from "./modules/service-zones/service-zones.routes.js";
 import productRoutes from "./modules/products/products.routes.js";
 import inventoryRoutes from "./modules/inventory/inventory.routes.js";
 import orderRoutes from "./modules/orders/order.routes.js";
+import authRoutes from "./modules/auth/auth.routes.js";
+import cookieParser from "cookie-parser";
 
 const app = express();
 
@@ -35,7 +37,7 @@ app.use(requestLogger);
 app.use(securityHeaders);
 app.use(corsMiddleware);
 
-app.use(express.json({ limit: "1mb" }));
+
 
 app.use("/api", apiRateLimiter);
 
@@ -47,6 +49,9 @@ app.use(
 );
 
 // API routes
+app.use(express.json({ limit: "1mb" }));
+app.use(cookieParser());
+app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/organizations", organizationRoutes);
 app.use("/api/v1/cities", cityRoutes);
 app.use("/api/v1/organizations", organizationCityRoutes);
