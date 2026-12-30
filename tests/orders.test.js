@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import app from "../src/app.js";
 import { prisma } from "../src/config/prisma.js";
+import { generateAccessToken } from "../src/modules/auth/auth.token.js";
 
 import {
   connectRedis,
@@ -20,6 +21,13 @@ import {
 
 describe("Orders API", () => {
   let organization;
+  let user;
+  let accessToken;
+
+  let otherOrganization;
+  let otherUser;
+  let otherAccessToken;
+
   let city;
   let organizationCity;
   let store;
@@ -37,8 +45,24 @@ describe("Orders API", () => {
   const storeInventoryCacheKey = (id) =>
     `inventory:store:v1:${id}`;
 
+  const authenticatedRequest = {
+    get: (path, token = accessToken) =>
+      request(app)
+        .get(path)
+        .set("Authorization", `Bearer ${token}`),
+
+    post: (path, token = accessToken) =>
+      request(app)
+        .post(path)
+        .set("Authorization", `Bearer ${token}`),
+
+    patch: (path, token = accessToken) =>
+      request(app)
+        .patch(path)
+        .set("Authorization", `Bearer ${token}`),
+  };
+
   const orderPayload = () => ({
-    organizationId: organization.id,
     customerName: "Test Customer",
     customerPhone: "9876543210",
     deliveryAddress: "Test Market, Patna, Bihar",
@@ -54,9 +78,8 @@ describe("Orders API", () => {
     ],
   });
 
-  // Helper: Create a separate order for lifecycle tests.
   const createTestOrder = async (quantity = 1) => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/orders")
       .send({
         ...orderPayload(),
@@ -83,6 +106,40 @@ describe("Orders API", () => {
         slug: `order-test-${uniqueId}`,
       },
     });
+
+    user = await prisma.user.create({
+      data: {
+        organizationId: organization.id,
+        name: "Order Test User",
+        email: `order-user-${uniqueId}@example.com`,
+        passwordHash: "test-password-hash",
+        role: "OWNER",
+        status: "ACTIVE",
+      },
+    });
+
+    accessToken = await generateAccessToken(user);
+
+    // Create another organization to test tenant isolation.
+    otherOrganization = await prisma.organization.create({
+      data: {
+        name: `Other Order Test Org ${uniqueId}`,
+        slug: `other-order-test-${uniqueId}`,
+      },
+    });
+
+    otherUser = await prisma.user.create({
+      data: {
+        organizationId: otherOrganization.id,
+        name: "Other Order Test User",
+        email: `other-order-user-${uniqueId}@example.com`,
+        passwordHash: "test-password-hash",
+        role: "OWNER",
+        status: "ACTIVE",
+      },
+    });
+
+    otherAccessToken = await generateAccessToken(otherUser);
 
     city = await prisma.city.create({
       data: {
@@ -161,7 +218,17 @@ describe("Orders API", () => {
   after(async () => {
     if (organization) {
       await prisma.order.deleteMany({
-        where: { organizationId: organization.id },
+        where: {
+          organizationId: organization.id,
+        },
+      });
+    }
+
+    if (otherOrganization) {
+      await prisma.order.deleteMany({
+        where: {
+          organizationId: otherOrganization.id,
+        },
       });
     }
 
@@ -172,7 +239,9 @@ describe("Orders API", () => {
       );
 
       await prisma.inventory.deleteMany({
-        where: { id: inventory.id },
+        where: {
+          id: inventory.id,
+        },
       });
     }
 
@@ -185,31 +254,65 @@ describe("Orders API", () => {
 
     if (product) {
       await prisma.product.deleteMany({
-        where: { id: product.id },
+        where: {
+          id: product.id,
+        },
       });
     }
 
     if (store) {
       await prisma.store.deleteMany({
-        where: { id: store.id },
+        where: {
+          id: store.id,
+        },
       });
     }
 
     if (organizationCity) {
       await prisma.organizationCity.deleteMany({
-        where: { id: organizationCity.id },
+        where: {
+          id: organizationCity.id,
+        },
+      });
+    }
+
+    if (user) {
+      await prisma.user.deleteMany({
+        where: {
+          id: user.id,
+        },
+      });
+    }
+
+    if (otherUser) {
+      await prisma.user.deleteMany({
+        where: {
+          id: otherUser.id,
+        },
       });
     }
 
     if (organization) {
       await prisma.organization.deleteMany({
-        where: { id: organization.id },
+        where: {
+          id: organization.id,
+        },
+      });
+    }
+
+    if (otherOrganization) {
+      await prisma.organization.deleteMany({
+        where: {
+          id: otherOrganization.id,
+        },
       });
     }
 
     if (city) {
       await prisma.city.deleteMany({
-        where: { id: city.id },
+        where: {
+          id: city.id,
+        },
       });
     }
 
@@ -218,11 +321,22 @@ describe("Orders API", () => {
   });
 
   // ============================================
+  // AUTHENTICATION TESTS
+  // ============================================
+
+  it("should reject unauthenticated order requests", async () => {
+    const response = await request(app)
+      .get("/api/v1/orders");
+
+    assert.equal(response.status, 401);
+  });
+
+  // ============================================
   // CREATE ORDER TESTS
   // ============================================
 
   it("should create an order successfully", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/orders")
       .send(orderPayload());
 
@@ -239,14 +353,44 @@ describe("Orders API", () => {
       true
     );
 
+    assert.equal(
+      response.body.data.organizationId,
+      organization.id
+    );
+
     createdOrderId = response.body.data.id;
 
     assert.ok(createdOrderId);
   });
 
+  it("should ignore client supplied organizationId", async () => {
+    const payload = {
+      ...orderPayload(),
+      organizationId: otherOrganization.id,
+    };
+
+    const response = await authenticatedRequest
+      .post("/api/v1/orders")
+      .send(payload);
+
+    assert.equal(response.status, 201);
+
+    assert.equal(
+      response.body.data.organizationId,
+      organization.id
+    );
+
+    assert.notEqual(
+      response.body.data.organizationId,
+      otherOrganization.id
+    );
+  });
+
   it("should calculate order amounts correctly", async () => {
     const order = await prisma.order.findUnique({
-      where: { id: createdOrderId },
+      where: {
+        id: createdOrderId,
+      },
     });
 
     assert.ok(order);
@@ -259,22 +403,26 @@ describe("Orders API", () => {
 
   it("should reserve inventory after order creation", async () => {
     const updatedInventory = await prisma.inventory.findUnique({
-      where: { id: inventory.id },
+      where: {
+        id: inventory.id,
+      },
     });
 
     assert.equal(Number(updatedInventory.onHand), 20);
-    assert.equal(Number(updatedInventory.reserved), 2);
+    assert.equal(Number(updatedInventory.reserved), 4);
 
     const available =
       Number(updatedInventory.onHand) -
       Number(updatedInventory.reserved);
 
-    assert.equal(available, 18);
+    assert.equal(available, 16);
   });
 
   it("should save order item price snapshots", async () => {
     const order = await prisma.order.findUnique({
-      where: { id: createdOrderId },
+      where: {
+        id: createdOrderId,
+      },
       include: {
         items: true,
       },
@@ -295,11 +443,17 @@ describe("Orders API", () => {
     const payload = orderPayload();
 
     payload.items = [
-      { productId: product.id, quantity: 1 },
-      { productId: product.id, quantity: 2 },
+      {
+        productId: product.id,
+        quantity: 1,
+      },
+      {
+        productId: product.id,
+        quantity: 2,
+      },
     ];
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/orders")
       .send(payload);
 
@@ -311,7 +465,7 @@ describe("Orders API", () => {
     const payload = orderPayload();
     payload.items[0].quantity = 0;
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/orders")
       .send(payload);
 
@@ -319,11 +473,11 @@ describe("Orders API", () => {
     assert.equal(response.body.success, false);
   });
 
-  it("should reject an order with an invalid organization ID", async () => {
+  it("should reject an order with an invalid product ID", async () => {
     const payload = orderPayload();
-    payload.organizationId = "invalid-id";
+    payload.items[0].productId = "invalid-id";
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/orders")
       .send(payload);
 
@@ -334,7 +488,7 @@ describe("Orders API", () => {
     const payload = orderPayload();
     payload.items[0].quantity = 19;
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/orders")
       .send(payload);
 
@@ -344,28 +498,36 @@ describe("Orders API", () => {
 
   it("should rollback order creation when inventory reservation fails", async () => {
     const orderCountBefore = await prisma.order.count({
-      where: { organizationId: organization.id },
+      where: {
+        organizationId: organization.id,
+      },
     });
 
     const inventoryBefore = await prisma.inventory.findUnique({
-      where: { id: inventory.id },
+      where: {
+        id: inventory.id,
+      },
     });
 
     const payload = orderPayload();
     payload.items[0].quantity = 100;
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/orders")
       .send(payload);
 
     assert.equal(response.status, 409);
 
     const orderCountAfter = await prisma.order.count({
-      where: { organizationId: organization.id },
+      where: {
+        organizationId: organization.id,
+      },
     });
 
     const inventoryAfter = await prisma.inventory.findUnique({
-      where: { id: inventory.id },
+      where: {
+        id: inventory.id,
+      },
     });
 
     assert.equal(orderCountAfter, orderCountBefore);
@@ -381,7 +543,7 @@ describe("Orders API", () => {
   // ============================================
 
   it("should get an order by ID", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get(`/api/v1/orders/${createdOrderId}`);
 
     assert.equal(response.status, 200);
@@ -394,25 +556,34 @@ describe("Orders API", () => {
     );
   });
 
+  it("should not allow another organization to get an order", async () => {
+    const response = await authenticatedRequest
+      .get(
+        `/api/v1/orders/${createdOrderId}`,
+        otherAccessToken
+      );
+
+    assert.equal(response.status, 404);
+  });
+
   it("should reject an invalid order UUID", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get("/api/v1/orders/invalid-id");
 
     assert.equal(response.status, 400);
   });
 
   it("should return 404 for a nonexistent order", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get(`/api/v1/orders/${missingId}`);
 
     assert.equal(response.status, 404);
   });
 
   it("should get orders with pagination", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get("/api/v1/orders")
       .query({
-        organizationId: organization.id,
         page: 1,
         limit: 10,
       });
@@ -428,6 +599,30 @@ describe("Orders API", () => {
     );
 
     assert.ok(response.body.pagination);
+
+    assert.ok(
+      response.body.data.every(
+        (order) => order.organizationId === organization.id
+      )
+    );
+  });
+
+  it("should not allow another organization to list this organization's orders", async () => {
+    const response = await authenticatedRequest
+      .get("/api/v1/orders", otherAccessToken)
+      .query({
+        page: 1,
+        limit: 100,
+      });
+
+    assert.equal(response.status, 200);
+
+    assert.equal(
+      response.body.data.some(
+        (order) => order.id === createdOrderId
+      ),
+      false
+    );
   });
 
   // ============================================
@@ -437,7 +632,7 @@ describe("Orders API", () => {
   it("should update order status from PENDING to CONFIRMED", async () => {
     const order = await createTestOrder();
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .patch(`/api/v1/orders/${order.id}/status`)
       .send({
         status: "CONFIRMED",
@@ -449,8 +644,12 @@ describe("Orders API", () => {
     assert.equal(response.body.data.status, "CONFIRMED");
 
     const history = await prisma.orderStatusHistory.findMany({
-      where: { orderId: order.id },
-      orderBy: { createdAt: "asc" },
+      where: {
+        orderId: order.id,
+      },
+      orderBy: {
+        createdAt: "asc",
+      },
     });
 
     assert.equal(history.length, 2);
@@ -459,16 +658,43 @@ describe("Orders API", () => {
     assert.equal(history[1].note, "Order confirmed by test");
   });
 
+  it("should not allow another organization to update order status", async () => {
+    const order = await createTestOrder();
+
+    const response = await authenticatedRequest
+      .patch(
+        `/api/v1/orders/${order.id}/status`,
+        otherAccessToken
+      )
+      .send({
+        status: "CONFIRMED",
+      });
+
+    assert.equal(response.status, 404);
+
+    const unchangedOrder = await prisma.order.findUnique({
+      where: {
+        id: order.id,
+      },
+    });
+
+    assert.equal(unchangedOrder.status, "PENDING");
+  });
+
   it("should allow the next valid status transition", async () => {
     const order = await createTestOrder();
 
-    await request(app)
+    await authenticatedRequest
       .patch(`/api/v1/orders/${order.id}/status`)
-      .send({ status: "CONFIRMED" });
+      .send({
+        status: "CONFIRMED",
+      });
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .patch(`/api/v1/orders/${order.id}/status`)
-      .send({ status: "ALLOCATED" });
+      .send({
+        status: "ALLOCATED",
+      });
 
     assert.equal(response.status, 200);
     assert.equal(response.body.data.status, "ALLOCATED");
@@ -477,15 +703,19 @@ describe("Orders API", () => {
   it("should reject an invalid order status transition", async () => {
     const order = await createTestOrder();
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .patch(`/api/v1/orders/${order.id}/status`)
-      .send({ status: "DELIVERED" });
+      .send({
+        status: "DELIVERED",
+      });
 
     assert.equal(response.status, 409);
     assert.equal(response.body.success, false);
 
     const unchangedOrder = await prisma.order.findUnique({
-      where: { id: order.id },
+      where: {
+        id: order.id,
+      },
     });
 
     assert.equal(unchangedOrder.status, "PENDING");
@@ -494,17 +724,21 @@ describe("Orders API", () => {
   it("should reject an invalid status value", async () => {
     const order = await createTestOrder();
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .patch(`/api/v1/orders/${order.id}/status`)
-      .send({ status: "INVALID_STATUS" });
+      .send({
+        status: "INVALID_STATUS",
+      });
 
     assert.equal(response.status, 400);
   });
 
   it("should reject invalid order UUID for status update", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .patch("/api/v1/orders/invalid-id/status")
-      .send({ status: "CONFIRMED" });
+      .send({
+        status: "CONFIRMED",
+      });
 
     assert.equal(response.status, 400);
   });
@@ -516,7 +750,7 @@ describe("Orders API", () => {
   it("should return order status history", async () => {
     const order = await createTestOrder();
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get(`/api/v1/orders/${order.id}/history`);
 
     assert.equal(response.status, 200);
@@ -527,8 +761,20 @@ describe("Orders API", () => {
     assert.equal(response.body.data[0].toStatus, "PENDING");
   });
 
+  it("should not allow another organization to read order history", async () => {
+    const order = await createTestOrder();
+
+    const response = await authenticatedRequest
+      .get(
+        `/api/v1/orders/${order.id}/history`,
+        otherAccessToken
+      );
+
+    assert.equal(response.status, 404);
+  });
+
   it("should return 404 for nonexistent order history", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get(`/api/v1/orders/${missingId}/history`);
 
     assert.equal(response.status, 404);
@@ -542,10 +788,12 @@ describe("Orders API", () => {
     const order = await createTestOrder(1);
 
     const inventoryBefore = await prisma.inventory.findUnique({
-      where: { id: inventory.id },
+      where: {
+        id: inventory.id,
+      },
     });
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post(`/api/v1/orders/${order.id}/cancel`)
       .send({
         note: "Customer requested cancellation",
@@ -556,7 +804,9 @@ describe("Orders API", () => {
     assert.equal(response.body.data.status, "CANCELLED");
 
     const inventoryAfter = await prisma.inventory.findUnique({
-      where: { id: inventory.id },
+      where: {
+        id: inventory.id,
+      },
     });
 
     assert.equal(
@@ -570,13 +820,61 @@ describe("Orders API", () => {
     );
 
     const history = await prisma.orderStatusHistory.findMany({
-      where: { orderId: order.id },
+      where: {
+        orderId: order.id,
+      },
+      orderBy: {
+        createdAt: "asc",
+      },
     });
 
     assert.equal(history.length, 2);
     assert.equal(history[1].fromStatus, "PENDING");
     assert.equal(history[1].toStatus, "CANCELLED");
-    assert.equal(history[1].note, "Customer requested cancellation");
+    assert.equal(
+      history[1].note,
+      "Customer requested cancellation"
+    );
+  });
+
+  it("should not allow another organization to cancel an order", async () => {
+    const order = await createTestOrder(1);
+
+    const inventoryBefore = await prisma.inventory.findUnique({
+      where: {
+        id: inventory.id,
+      },
+    });
+
+    const response = await authenticatedRequest
+      .post(
+        `/api/v1/orders/${order.id}/cancel`,
+        otherAccessToken
+      )
+      .send({
+        note: "Unauthorized cancellation attempt",
+      });
+
+    assert.equal(response.status, 404);
+
+    const unchangedOrder = await prisma.order.findUnique({
+      where: {
+        id: order.id,
+      },
+    });
+
+    const inventoryAfter = await prisma.inventory.findUnique({
+      where: {
+        id: inventory.id,
+      },
+    });
+
+    assert.equal(unchangedOrder.status, "PENDING");
+
+    assert.equal(
+      Number(inventoryAfter.reserved),
+      Number(inventoryBefore.reserved)
+    );
   });
 
   it("should reject cancellation of a delivered order", async () => {
@@ -592,22 +890,26 @@ describe("Orders API", () => {
     ];
 
     for (const status of statuses) {
-      const response = await request(app)
+      const response = await authenticatedRequest
         .patch(`/api/v1/orders/${order.id}/status`)
-        .send({ status });
+        .send({
+          status,
+        });
 
       assert.equal(response.status, 200);
       assert.equal(response.body.data.status, status);
     }
 
-    const cancelResponse = await request(app)
+    const cancelResponse = await authenticatedRequest
       .post(`/api/v1/orders/${order.id}/cancel`)
       .send({});
 
     assert.equal(cancelResponse.status, 409);
 
     const unchangedOrder = await prisma.order.findUnique({
-      where: { id: order.id },
+      where: {
+        id: order.id,
+      },
     });
 
     assert.equal(unchangedOrder.status, "DELIVERED");
@@ -673,7 +975,7 @@ describe("Orders API", () => {
     assert.ok(await getCache(detailKey));
     assert.ok(await getCache(storeKey));
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post(`/api/v1/orders/${order.id}/cancel`)
       .send({
         note: "Testing inventory cache invalidation",

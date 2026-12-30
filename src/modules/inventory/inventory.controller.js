@@ -9,7 +9,10 @@ import {
 } from "./inventory.service.js";
 
 export const createInventoryController = async (req, res) => {
-  const inventory = await createInventory(req.body);
+  const inventory = await createInventory(
+    req.body,
+    req.user.organizationId
+  );
 
   res.status(201).json({
     success: true,
@@ -19,7 +22,10 @@ export const createInventoryController = async (req, res) => {
 };
 
 export const getInventoryController = async (req, res) => {
-  const inventory = await getInventory(req.params.id);
+  const inventory = await getInventory(
+    req.params.id,
+    req.user.organizationId
+  );
 
   res.status(200).json({
     success: true,
@@ -28,7 +34,10 @@ export const getInventoryController = async (req, res) => {
 };
 
 export const getStoreInventoryController = async (req, res) => {
-  const inventory = await getStoreInventory(req.params.storeId);
+  const inventory = await getStoreInventory(
+    req.params.storeId,
+    req.user.organizationId
+  );
 
   res.status(200).json({
     success: true,
@@ -38,7 +47,11 @@ export const getStoreInventoryController = async (req, res) => {
 };
 
 export const updateInventoryController = async (req, res) => {
-  const inventory = await updateInventory(req.params.id, req.body);
+  const inventory = await updateInventory(
+    req.params.id,
+    req.body,
+    req.user.organizationId
+  );
 
   res.status(200).json({
     success: true,
@@ -50,7 +63,8 @@ export const updateInventoryController = async (req, res) => {
 export const reserveStockController = async (req, res) => {
   const inventory = await reserveStock(
     req.params.id,
-    req.body.quantity
+    req.body.quantity,
+    req.user.organizationId
   );
 
   res.status(200).json({
@@ -63,7 +77,8 @@ export const reserveStockController = async (req, res) => {
 export const releaseStockController = async (req, res) => {
   const inventory = await releaseStock(
     req.params.id,
-    req.body.quantity
+    req.body.quantity,
+    req.user.organizationId
   );
 
   res.status(200).json({

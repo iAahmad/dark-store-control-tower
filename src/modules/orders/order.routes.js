@@ -297,6 +297,8 @@
 
 
 
+
+
 import { Router } from "express";
 
 import {
@@ -320,33 +322,62 @@ import { validateRequest } from "../../middlewares/validateRequest.js";
 import { validateParams } from "../../middlewares/validateParams.js";
 import { validateQuery } from "../../middlewares/validateQuery.js";
 
+import { authenticate } from "../../middlewares/authenticate.js";
+import { authorize } from "../../middlewares/authorize.js";
+
 const router = Router();
 
-router.post("/", validateRequest(createOrderSchema), createOrderController);
+// All order routes require authentication
+router.use(authenticate);
 
-router.get("/", validateQuery(orderQuerySchema), getOrdersController);
+// Create order
+router.post(
+  "/",
+  authorize("OWNER", "ADMIN", "MANAGER", "STAFF"),
+  validateRequest(createOrderSchema),
+  createOrderController
+);
 
+// Get all orders
+router.get(
+  "/",
+  authorize("OWNER", "ADMIN", "MANAGER", "STAFF"),
+  validateQuery(orderQuerySchema),
+  getOrdersController
+);
+
+// Update order status
 router.patch(
   "/:id/status",
+  authorize("OWNER", "ADMIN", "MANAGER"),
   validateParams(orderIdSchema),
   validateRequest(updateOrderStatusSchema),
   updateOrderStatusController
 );
 
+// Cancel order
 router.post(
   "/:id/cancel",
+  authorize("OWNER", "ADMIN", "MANAGER"),
   validateParams(orderIdSchema),
   validateRequest(cancelOrderSchema),
   cancelOrderController
 );
 
-
+// Get order status history
 router.get(
   "/:id/history",
+  authorize("OWNER", "ADMIN", "MANAGER", "STAFF"),
   validateParams(orderIdSchema),
   getOrderHistoryController
 );
 
-router.get("/:id", validateParams(orderIdSchema), getOrderController);
+// Get order by ID
+router.get(
+  "/:id",
+  authorize("OWNER", "ADMIN", "MANAGER", "STAFF"),
+  validateParams(orderIdSchema),
+  getOrderController
+);
 
 export default router;

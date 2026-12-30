@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import app from "../src/app.js";
 import { prisma } from "../src/config/prisma.js";
+import { generateAccessToken } from "../src/modules/auth/auth.token.js";
 
 import {
   connectRedis,
@@ -25,6 +26,8 @@ import {
 
 describe("Inventory API", () => {
   let organization;
+  let user;
+  let accessToken;
   let city;
   let organizationCity;
   let store;
@@ -33,6 +36,23 @@ describe("Inventory API", () => {
 
   const uniqueId = randomUUID();
   const missingId = "00000000-0000-4000-8000-000000000000";
+
+  const authenticatedRequest = {
+    get: (path) =>
+      request(app)
+        .get(path)
+        .set("Authorization", `Bearer ${accessToken}`),
+
+    post: (path) =>
+      request(app)
+        .post(path)
+        .set("Authorization", `Bearer ${accessToken}`),
+
+    patch: (path) =>
+      request(app)
+        .patch(path)
+        .set("Authorization", `Bearer ${accessToken}`),
+  };
 
   before(async () => {
     await prisma.$connect();
@@ -44,6 +64,19 @@ describe("Inventory API", () => {
         slug: `inventory-test-${uniqueId}`,
       },
     });
+
+    user = await prisma.user.create({
+      data: {
+        organizationId: organization.id,
+        name: "Inventory Test User",
+        email: `inventory-user-${uniqueId}@example.com`,
+        passwordHash: "test-password-hash",
+        role: "OWNER",
+        status: "ACTIVE",
+      },
+    });
+
+    accessToken = await generateAccessToken(user);
 
     city = await prisma.city.create({
       data: {
@@ -121,6 +154,12 @@ describe("Inventory API", () => {
       });
     }
 
+    if (user) {
+      await prisma.user.deleteMany({
+        where: { id: user.id },
+      });
+    }
+
     if (organization) {
       await prisma.organization.deleteMany({
         where: { id: organization.id },
@@ -142,7 +181,7 @@ describe("Inventory API", () => {
   // ============================================
 
   it("should create inventory", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/inventory")
       .send({
         storeId: store.id,
@@ -162,7 +201,7 @@ describe("Inventory API", () => {
   });
 
   it("should reject duplicate inventory for the same store and product", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/inventory")
       .send({
         storeId: store.id,
@@ -175,7 +214,7 @@ describe("Inventory API", () => {
   });
 
   it("should get inventory by ID", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get(`/api/v1/inventory/${inventoryId}`);
 
     assert.equal(response.status, 200);
@@ -185,7 +224,7 @@ describe("Inventory API", () => {
   });
 
   it("should get inventory for a store", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get(`/api/v1/inventory/store/${store.id}`);
 
     assert.equal(response.status, 200);
@@ -197,7 +236,7 @@ describe("Inventory API", () => {
   });
 
   it("should update inventory stock", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .patch(`/api/v1/inventory/${inventoryId}`)
       .send({
         onHand: 30,
@@ -215,7 +254,7 @@ describe("Inventory API", () => {
   // ============================================
 
   it("should reserve stock", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post(`/api/v1/inventory/${inventoryId}/reserve`)
       .send({
         quantity: 5,
@@ -228,7 +267,7 @@ describe("Inventory API", () => {
   });
 
   it("should reject reservation when stock is insufficient", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post(`/api/v1/inventory/${inventoryId}/reserve`)
       .send({
         quantity: 26,
@@ -239,7 +278,7 @@ describe("Inventory API", () => {
   });
 
   it("should release reserved stock", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post(`/api/v1/inventory/${inventoryId}/release`)
       .send({
         quantity: 5,
@@ -252,7 +291,7 @@ describe("Inventory API", () => {
   });
 
   it("should reject releasing more stock than reserved", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post(`/api/v1/inventory/${inventoryId}/release`)
       .send({
         quantity: 1,
@@ -290,7 +329,7 @@ describe("Inventory API", () => {
       true
     );
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .patch(`/api/v1/inventory/${inventoryId}`)
       .send({
         onHand: 29,
@@ -325,7 +364,7 @@ describe("Inventory API", () => {
       true
     );
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post(`/api/v1/inventory/${inventoryId}/reserve`)
       .send({
         quantity: 2,
@@ -335,14 +374,12 @@ describe("Inventory API", () => {
     assert.equal(response.body.data.reserved, 2);
     assert.equal(response.body.data.available, 27);
 
-    // Detail cache is refreshed with updated data.
     const cachedInventory = await getCache(detailKey);
 
     assert.notEqual(cachedInventory, null);
     assert.equal(cachedInventory.reserved, 2);
     assert.equal(cachedInventory.available, 27);
 
-    // Store inventory cache is invalidated.
     assert.equal(await getCache(storeKey), null);
   });
 
@@ -370,7 +407,7 @@ describe("Inventory API", () => {
       true
     );
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post(`/api/v1/inventory/${inventoryId}/release`)
       .send({
         quantity: 2,
@@ -380,14 +417,12 @@ describe("Inventory API", () => {
     assert.equal(response.body.data.reserved, 0);
     assert.equal(response.body.data.available, 29);
 
-    // Detail cache is refreshed with updated data.
     const cachedInventory = await getCache(detailKey);
 
     assert.notEqual(cachedInventory, null);
     assert.equal(cachedInventory.reserved, 0);
     assert.equal(cachedInventory.available, 29);
 
-    // Store inventory cache is invalidated.
     assert.equal(await getCache(storeKey), null);
   });
 
@@ -397,13 +432,13 @@ describe("Inventory API", () => {
 
   it("should prevent overselling during concurrent stock reservations", async () => {
     const requests = await Promise.all([
-      request(app)
+      authenticatedRequest
         .post(`/api/v1/inventory/${inventoryId}/reserve`)
         .send({
           quantity: 20,
         }),
 
-      request(app)
+      authenticatedRequest
         .post(`/api/v1/inventory/${inventoryId}/reserve`)
         .send({
           quantity: 20,
@@ -426,8 +461,7 @@ describe("Inventory API", () => {
       updatedInventory.reserved <= updatedInventory.onHand
     );
 
-    // Restore inventory state for the remaining tests.
-    const releaseResponse = await request(app)
+    const releaseResponse = await authenticatedRequest
       .post(`/api/v1/inventory/${inventoryId}/release`)
       .send({
         quantity: 20,
@@ -442,7 +476,7 @@ describe("Inventory API", () => {
   // ============================================
 
   it("should detect low stock", async () => {
-    const updateResponse = await request(app)
+    const updateResponse = await authenticatedRequest
       .patch(`/api/v1/inventory/${inventoryId}`)
       .send({
         onHand: 4,
@@ -450,7 +484,7 @@ describe("Inventory API", () => {
 
     assert.equal(updateResponse.status, 200);
 
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get(`/api/v1/inventory/store/${store.id}`);
 
     assert.equal(response.status, 200);
@@ -463,7 +497,7 @@ describe("Inventory API", () => {
   // ============================================
 
   it("should reject negative stock quantity", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .patch(`/api/v1/inventory/${inventoryId}`)
       .send({
         onHand: -1,
@@ -473,21 +507,21 @@ describe("Inventory API", () => {
   });
 
   it("should reject an invalid inventory UUID", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get("/api/v1/inventory/invalid-id");
 
     assert.equal(response.status, 400);
   });
 
   it("should return 404 for nonexistent inventory", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get(`/api/v1/inventory/${missingId}`);
 
     assert.equal(response.status, 404);
   });
 
   it("should reject invalid reservation quantity", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post(`/api/v1/inventory/${inventoryId}/reserve`)
       .send({
         quantity: 0,
@@ -497,7 +531,7 @@ describe("Inventory API", () => {
   });
 
   it("should reject inventory creation with invalid store ID", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .post("/api/v1/inventory")
       .send({
         storeId: "invalid-id",
@@ -509,7 +543,7 @@ describe("Inventory API", () => {
   });
 
   it("should return 404 for a nonexistent store inventory", async () => {
-    const response = await request(app)
+    const response = await authenticatedRequest
       .get(`/api/v1/inventory/store/${missingId}`);
 
     assert.equal(response.status, 404);

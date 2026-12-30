@@ -16,23 +16,31 @@ import {
   validateParams,
 } from "../../middlewares/validateParams.js";
 
+import { authenticate } from "../../middlewares/authenticate.js";
+import { authorize } from "../../middlewares/authorize.js";
+
 const router = Router();
+
+router.use(authenticate);
 
 router
   .route("/")
   .post(
+    authorize("OWNER", "ADMIN", "MANAGER"),
     validateRequest(createInventorySchema),
     inventoryController.createInventoryController
   );
 
 router.get(
   "/store/:storeId",
+  authorize("OWNER", "ADMIN", "MANAGER", "STAFF"),
   validateParams(storeInventorySchema),
   inventoryController.getStoreInventoryController
 );
 
 router.post(
   "/:id/reserve",
+  authorize("OWNER", "ADMIN", "MANAGER", "STAFF"),
   validateUuidParam,
   validateRequest(stockReservationSchema),
   inventoryController.reserveStockController
@@ -40,6 +48,7 @@ router.post(
 
 router.post(
   "/:id/release",
+  authorize("OWNER", "ADMIN", "MANAGER", "STAFF"),
   validateUuidParam,
   validateRequest(stockReservationSchema),
   inventoryController.releaseStockController
@@ -48,10 +57,12 @@ router.post(
 router
   .route("/:id")
   .get(
+    authorize("OWNER", "ADMIN", "MANAGER", "STAFF"),
     validateUuidParam,
     inventoryController.getInventoryController
   )
   .patch(
+    authorize("OWNER", "ADMIN", "MANAGER"),
     validateUuidParam,
     validateRequest(updateInventorySchema),
     inventoryController.updateInventoryController

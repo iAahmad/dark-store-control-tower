@@ -1,4 +1,3 @@
-
 import { prisma } from "../../config/prisma.js";
 import AppError from "../../utils/AppError.js";
 import {
@@ -13,15 +12,64 @@ import {
 
 const CACHE_TTL = 30;
 
-export const createInventory = async (data) => {
+const inventoryInclude = {
+  product: {
+    select: {
+      id: true,
+      sku: true,
+      name: true,
+      price: true,
+    },
+  },
+  store: {
+    select: {
+      id: true,
+      name: true,
+      code: true,
+    },
+  },
+};
+
+const findInventoryInOrganization = (id, organizationId) => {
+  return prisma.inventory.findFirst({
+    where: {
+      id,
+      store: {
+        organizationCity: {
+          organizationId,
+        },
+      },
+      product: {
+        organizationId,
+      },
+    },
+  });
+};
+
+export const createInventory = async (data, organizationId) => {
   const [store, product] = await Promise.all([
-    prisma.store.findUnique({
-      where: { id: data.storeId },
-      select: { id: true, status: true },
+    prisma.store.findFirst({
+      where: {
+        id: data.storeId,
+        organizationCity: {
+          organizationId,
+        },
+      },
+      select: {
+        id: true,
+        status: true,
+      },
     }),
-    prisma.product.findUnique({
-      where: { id: data.productId },
-      select: { id: true, status: true },
+
+    prisma.product.findFirst({
+      where: {
+        id: data.productId,
+        organizationId,
+      },
+      select: {
+        id: true,
+        status: true,
+      },
     }),
   ]);
 
@@ -41,14 +89,7 @@ export const createInventory = async (data) => {
         onHand: data.onHand,
         lowStockThreshold: data.lowStockThreshold,
       },
-      include: {
-        product: {
-          select: { id: true, sku: true, name: true },
-        },
-        store: {
-          select: { id: true, name: true, code: true },
-        },
-      },
+      include: inventoryInclude,
     });
 
     await invalidateInventoryCache({
@@ -56,7 +97,10 @@ export const createInventory = async (data) => {
       storeIds: [inventory.storeId],
     });
 
-    return inventory;
+    return {
+      ...inventory,
+      available: inventory.onHand - inventory.reserved,
+    };
   } catch (error) {
     if (error.code === "P2002") {
       throw new AppError(
@@ -64,38 +108,51 @@ export const createInventory = async (data) => {
         409
       );
     }
+
     throw error;
   }
 };
 
-export const getInventory = async (id) => {
-  const cacheKey = inventoryDetailCacheKey(id);
+export const getInventory = async (id, organizationId) => {
+  const inventory = await findInventoryInOrganization(
+    id,
+    organizationId
+  );
 
+  if (!inventory) {
+    throw new AppError("Inventory not found", 404);
+  }
+
+  const cacheKey = inventoryDetailCacheKey(id);
   const cachedInventory = await getCache(cacheKey);
 
   if (cachedInventory !== null) {
     return cachedInventory;
   }
 
-  const inventory = await prisma.inventory.findUnique({
-    where: { id },
-    include: {
-      product: {
-        select: { id: true, sku: true, name: true, price: true },
-      },
+  const inventoryWithDetails = await prisma.inventory.findFirst({
+    where: {
+      id,
       store: {
-        select: { id: true, name: true, code: true },
+        organizationCity: {
+          organizationId,
+        },
+      },
+      product: {
+        organizationId,
       },
     },
+    include: inventoryInclude,
   });
 
-  if (!inventory) {
+  if (!inventoryWithDetails) {
     throw new AppError("Inventory not found", 404);
   }
 
   const result = {
-    ...inventory,
-    available: inventory.onHand - inventory.reserved,
+    ...inventoryWithDetails,
+    available:
+      inventoryWithDetails.onHand - inventoryWithDetails.reserved,
   };
 
   await setCache(cacheKey, result, CACHE_TTL);
@@ -103,10 +160,17 @@ export const getInventory = async (id) => {
   return result;
 };
 
-export const getStoreInventory = async (storeId) => {
-  const store = await prisma.store.findUnique({
-    where: { id: storeId },
-    select: { id: true },
+export const getStoreInventory = async (storeId, organizationId) => {
+  const store = await prisma.store.findFirst({
+    where: {
+      id: storeId,
+      organizationCity: {
+        organizationId,
+      },
+    },
+    select: {
+      id: true,
+    },
   });
 
   if (!store) {
@@ -114,7 +178,6 @@ export const getStoreInventory = async (storeId) => {
   }
 
   const cacheKey = storeInventoryCacheKey(storeId);
-
   const cachedInventory = await getCache(cacheKey);
 
   if (cachedInventory !== null) {
@@ -122,7 +185,12 @@ export const getStoreInventory = async (storeId) => {
   }
 
   const inventory = await prisma.inventory.findMany({
-    where: { storeId },
+    where: {
+      storeId,
+      product: {
+        organizationId,
+      },
+    },
     include: {
       product: {
         select: {
@@ -134,7 +202,9 @@ export const getStoreInventory = async (storeId) => {
         },
       },
     },
-    orderBy: { updatedAt: "desc" },
+    orderBy: {
+      updatedAt: "desc",
+    },
   });
 
   const result = inventory.map((item) => {
@@ -152,24 +222,35 @@ export const getStoreInventory = async (storeId) => {
   return result;
 };
 
-export const updateInventory = async (id, data) => {
-  const updated = await prisma.$executeRaw`
-    UPDATE inventories
-    SET on_hand = ${data.onHand},
-        low_stock_threshold = COALESCE(
-          ${data.lowStockThreshold ?? null},
-          low_stock_threshold
-        ),
-        updated_at = NOW()
-    WHERE id = ${id}::uuid
-      AND reserved <= ${data.onHand}
+export const updateInventory = async (
+  id,
+  data,
+  organizationId
+) => {
+    const updated = await prisma.$executeRaw`
+    UPDATE inventories AS i
+    SET
+      on_hand = ${data.onHand},
+      low_stock_threshold = COALESCE(
+        ${data.lowStockThreshold ?? null},
+        i.low_stock_threshold
+      ),
+      updated_at = NOW()
+    FROM stores AS s, organization_cities AS oc, products AS p
+    WHERE i.id = ${id}::uuid
+      AND s.id = i.store_id
+      AND oc.id = s.organization_city_id
+      AND p.id = i.product_id
+      AND oc.organization_id = ${organizationId}::uuid
+      AND p.organization_id = ${organizationId}::uuid
+      AND i.reserved <= ${data.onHand}
   `;
 
   if (updated === 0) {
-    const inventory = await prisma.inventory.findUnique({
-      where: { id },
-      select: { id: true, reserved: true },
-    });
+    const inventory = await findInventoryInOrganization(
+      id,
+      organizationId
+    );
 
     if (!inventory) {
       throw new AppError("Inventory not found", 404);
@@ -181,32 +262,62 @@ export const updateInventory = async (id, data) => {
     );
   }
 
-  const updatedInventory = await prisma.inventory.findUnique({
-    where: { id },
+  const updatedInventory = await prisma.inventory.findFirst({
+    where: {
+      id,
+      store: {
+        organizationCity: {
+          organizationId,
+        },
+      },
+      product: {
+        organizationId,
+      },
+    },
+    include: inventoryInclude,
   });
+
+  if (!updatedInventory) {
+    throw new AppError("Inventory not found", 404);
+  }
 
   await invalidateInventoryCache({
     inventoryIds: [id],
     storeIds: [updatedInventory.storeId],
   });
 
-  return updatedInventory;
+  return {
+    ...updatedInventory,
+    available:
+      updatedInventory.onHand - updatedInventory.reserved,
+  };
 };
 
-export const reserveStock = async (id, quantity) => {
+export const reserveStock = async (
+  id,
+  quantity,
+  organizationId
+) => {
   const updated = await prisma.$executeRaw`
-    UPDATE inventories
-    SET reserved = reserved + ${quantity},
-        updated_at = NOW()
-    WHERE id = ${id}::uuid
-      AND on_hand - reserved >= ${quantity}
+    UPDATE inventories AS i
+    SET
+      reserved = i.reserved + ${quantity},
+      updated_at = NOW()
+    FROM stores AS s, organization_cities AS oc, products AS p
+    WHERE i.id = ${id}::uuid
+      AND s.id = i.store_id
+      AND oc.id = s.organization_city_id
+      AND p.id = i.product_id
+      AND oc.organization_id = ${organizationId}::uuid
+      AND p.organization_id = ${organizationId}::uuid
+      AND i.on_hand - i.reserved >= ${quantity}
   `;
 
   if (updated === 0) {
-    const inventory = await prisma.inventory.findUnique({
-      where: { id },
-      select: { id: true },
-    });
+    const inventory = await findInventoryInOrganization(
+      id,
+      organizationId
+    );
 
     if (!inventory) {
       throw new AppError("Inventory not found", 404);
@@ -215,33 +326,48 @@ export const reserveStock = async (id, quantity) => {
     throw new AppError("Insufficient available stock", 409);
   }
 
-  const inventory = await prisma.inventory.findUnique({
-    where: { id },
-    select: { id: true, storeId: true },
-  });
+  const inventory = await findInventoryInOrganization(
+    id,
+    organizationId
+  );
+
+  if (!inventory) {
+    throw new AppError("Inventory not found", 404);
+  }
 
   await invalidateInventoryCache({
     inventoryIds: [id],
     storeIds: [inventory.storeId],
   });
 
-  return getInventory(id);
+  return getInventory(id, organizationId);
 };
 
-export const releaseStock = async (id, quantity) => {
+export const releaseStock = async (
+  id,
+  quantity,
+  organizationId
+) => {
   const updated = await prisma.$executeRaw`
-    UPDATE inventories
-    SET reserved = reserved - ${quantity},
-        updated_at = NOW()
-    WHERE id = ${id}::uuid
-      AND reserved >= ${quantity}
+    UPDATE inventories AS i
+    SET
+      reserved = i.reserved - ${quantity},
+      updated_at = NOW()
+    FROM stores AS s, organization_cities AS oc, products AS p
+    WHERE i.id = ${id}::uuid
+      AND s.id = i.store_id
+      AND oc.id = s.organization_city_id
+      AND p.id = i.product_id
+      AND oc.organization_id = ${organizationId}::uuid
+      AND p.organization_id = ${organizationId}::uuid
+      AND i.reserved >= ${quantity}
   `;
 
   if (updated === 0) {
-    const inventory = await prisma.inventory.findUnique({
-      where: { id },
-      select: { id: true },
-    });
+    const inventory = await findInventoryInOrganization(
+      id,
+      organizationId
+    );
 
     if (!inventory) {
       throw new AppError("Inventory not found", 404);
@@ -253,15 +379,19 @@ export const releaseStock = async (id, quantity) => {
     );
   }
 
-  const inventory = await prisma.inventory.findUnique({
-    where: { id },
-    select: { id: true, storeId: true },
-  });
+  const inventory = await findInventoryInOrganization(
+    id,
+    organizationId
+  );
+
+  if (!inventory) {
+    throw new AppError("Inventory not found", 404);
+  }
 
   await invalidateInventoryCache({
     inventoryIds: [id],
     storeIds: [inventory.storeId],
   });
 
-  return getInventory(id);
+  return getInventory(id, organizationId);
 };
