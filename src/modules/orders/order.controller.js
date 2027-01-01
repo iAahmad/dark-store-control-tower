@@ -9,7 +9,10 @@ import {
 } from "./order.service.js";
 
 export const createOrderController = async (req, res) => {
-  const order = await createOrder(req.body);
+  const order = await createOrder(
+    req.body,
+    req.user.organizationId
+  );
 
   res.status(201).json({
     success: true,
@@ -19,7 +22,10 @@ export const createOrderController = async (req, res) => {
 };
 
 export const getOrderController = async (req, res) => {
-  const order = await getOrder(req.params.id);
+  const order = await getOrder(
+    req.params.id,
+    req.user.organizationId
+  );
 
   res.status(200).json({
     success: true,
@@ -28,7 +34,10 @@ export const getOrderController = async (req, res) => {
 };
 
 export const getOrdersController = async (req, res) => {
-  const result = await getOrders(req.validatedQuery);
+  const result = await getOrders(
+    req.validatedQuery,
+    req.user.organizationId
+  );
 
   res.status(200).json({
     success: true,
@@ -38,7 +47,11 @@ export const getOrdersController = async (req, res) => {
 };
 
 export const updateOrderStatusController = async (req, res) => {
-  const order = await updateOrderStatus(req.params.id, req.body);
+  const order = await updateOrderStatus(
+    req.params.id,
+    req.body,
+    req.user.organizationId
+  );
 
   res.status(200).json({
     success: true,
@@ -48,7 +61,11 @@ export const updateOrderStatusController = async (req, res) => {
 };
 
 export const cancelOrderController = async (req, res) => {
-  const order = await cancelOrder(req.params.id, req.body);
+  const order = await cancelOrder(
+    req.params.id,
+    req.body,
+    req.user.organizationId
+  );
 
   res.status(200).json({
     success: true,
@@ -58,7 +75,10 @@ export const cancelOrderController = async (req, res) => {
 };
 
 export const getOrderHistoryController = async (req, res) => {
-  const history = await getOrderHistory(req.params.id);
+  const history = await getOrderHistory(
+    req.params.id,
+    req.user.organizationId
+  );
 
   res.status(200).json({
     success: true,

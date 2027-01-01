@@ -2,17 +2,23 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "../../config/prisma.js";
 import AppError from "../../utils/AppError.js";
-import {
-  invalidateInventoryCache,
-} from "../inventory/inventory.cache.js";
+import { invalidateInventoryCache } from "../inventory/inventory.cache.js";
 
-const getAmountInPaise = (amount) => Math.round(Number(amount) * 100);
+const getAmountInPaise = (amount) =>
+  Math.round(Number(amount) * 100);
 
-const formatAmount = (amount) => (amount / 100).toFixed(2);
+const formatAmount = (amount) =>
+  (amount / 100).toFixed(2);
 
 const generateOrderNumber = () => {
-  const date = new Date().toISOString().slice(0, 10).replaceAll("-", "");
-  const uniqueId = randomUUID().slice(0, 8).toUpperCase();
+  const date = new Date()
+    .toISOString()
+    .slice(0, 10)
+    .replaceAll("-", "");
+
+  const uniqueId = randomUUID()
+    .slice(0, 8)
+    .toUpperCase();
 
   return `ORD-${date}-${uniqueId}`;
 };
@@ -28,11 +34,16 @@ const allowedTransitions = {
   CANCELLED: [],
 };
 
-const getLockedOrder = async (tx, orderId) => {
+const getLockedOrder = async (
+  tx,
+  orderId,
+  organizationId
+) => {
   const orders = await tx.$queryRaw`
     SELECT id, status, store_id AS "storeId"
     FROM orders
     WHERE id = ${orderId}::uuid
+      AND organization_id = ${organizationId}::uuid
     FOR UPDATE
   `;
 
@@ -104,9 +115,11 @@ const findEligibleStores = async (
   `;
 };
 
-export const createOrder = async (data) => {
+export const createOrder = async (
+  data,
+  organizationId
+) => {
   const {
-    organizationId,
     customerName,
     customerPhone,
     deliveryAddress,
@@ -117,28 +130,48 @@ export const createOrder = async (data) => {
     items,
   } = data;
 
-  const productIds = [...new Set(items.map((item) => item.productId))];
+  if (!organizationId) {
+    throw new AppError("Organization context required", 401);
+  }
+
+  const productIds = [
+    ...new Set(items.map((item) => item.productId)),
+  ];
 
   if (productIds.length !== items.length) {
-    throw new AppError("Duplicate products are not allowed in an order", 400);
+    throw new AppError(
+      "Duplicate products are not allowed in an order",
+      400
+    );
   }
 
   const feeInPaise = getAmountInPaise(deliveryFee);
   const discountInPaise = getAmountInPaise(discount);
 
   if (feeInPaise < 0 || discountInPaise < 0) {
-    throw new AppError("Delivery fee and discount cannot be negative", 400);
+    throw new AppError(
+      "Delivery fee and discount cannot be negative",
+      400
+    );
   }
 
-  // Database transaction
   const result = await prisma.$transaction(async (tx) => {
     const organization = await tx.organization.findUnique({
       where: { id: organizationId },
-      select: { id: true, status: true },
+      select: {
+        id: true,
+        status: true,
+      },
     });
 
-    if (!organization || organization.status !== "ACTIVE") {
-      throw new AppError("Organization not found or inactive", 404);
+    if (
+      !organization ||
+      organization.status !== "ACTIVE"
+    ) {
+      throw new AppError(
+        "Organization not found or inactive",
+        404
+      );
     }
 
     const products = await tx.product.findMany({
@@ -182,7 +215,10 @@ export const createOrder = async (data) => {
     const storeId = selectedStore.storeId;
 
     const productMap = new Map(
-      products.map((product) => [product.id, product])
+      products.map((product) => [
+        product.id,
+        product,
+      ])
     );
 
     const orderItems = items.map((item) => {
@@ -202,22 +238,27 @@ export const createOrder = async (data) => {
     });
 
     const subtotalInPaise = orderItems.reduce(
-      (total, item) => total + getAmountInPaise(item.totalPrice),
+      (total, item) =>
+        total + getAmountInPaise(item.totalPrice),
       0
     );
 
     if (discountInPaise > subtotalInPaise) {
-      throw new AppError("Discount cannot be greater than the subtotal", 400);
+      throw new AppError(
+        "Discount cannot be greater than the subtotal",
+        400
+      );
     }
 
     const totalInPaise =
-      subtotalInPaise + feeInPaise - discountInPaise;
+      subtotalInPaise +
+      feeInPaise -
+      discountInPaise;
 
     const sortedItems = [...items].sort((a, b) =>
       a.productId.localeCompare(b.productId)
     );
 
-    // Reserve inventory
     for (const item of sortedItems) {
       const updatedRows = await tx.$executeRaw`
         UPDATE inventories
@@ -275,7 +316,6 @@ export const createOrder = async (data) => {
       },
     });
 
-    // Get affected inventory IDs inside transaction
     const affectedInventory = await tx.inventory.findMany({
       where: {
         storeId,
@@ -290,12 +330,13 @@ export const createOrder = async (data) => {
 
     return {
       order,
-      inventoryIds: affectedInventory.map((item) => item.id),
+      inventoryIds: affectedInventory.map(
+        (item) => item.id
+      ),
       storeId,
     };
   });
 
-  // Invalidate Redis cache only after transaction commits
   await invalidateInventoryCache({
     inventoryIds: result.inventoryIds,
     storeIds: [result.storeId],
@@ -304,9 +345,15 @@ export const createOrder = async (data) => {
   return result.order;
 };
 
-export const getOrder = async (id) => {
-  const order = await prisma.order.findUnique({
-    where: { id },
+export const getOrder = async (
+  id,
+  organizationId
+) => {
+  const order = await prisma.order.findFirst({
+    where: {
+      id,
+      organizationId,
+    },
     include: {
       items: true,
       store: {
@@ -326,15 +373,17 @@ export const getOrder = async (id) => {
   return order;
 };
 
-export const getOrders = async ({
-  organizationId,
-  storeId,
-  status,
-  page = 1,
-  limit = 20,
-}) => {
+export const getOrders = async (
+  {
+    storeId,
+    status,
+    page = 1,
+    limit = 20,
+  },
+  organizationId
+) => {
   const where = {
-    ...(organizationId && { organizationId }),
+    organizationId,
     ...(storeId && { storeId }),
     ...(status && { status }),
   };
@@ -352,10 +401,13 @@ export const getOrders = async ({
           },
         },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: {
+        createdAt: "desc",
+      },
       skip: (page - 1) * limit,
       take: limit,
     }),
+
     prisma.order.count({ where }),
   ]);
 
@@ -370,10 +422,20 @@ export const getOrders = async ({
   };
 };
 
-export const updateOrderStatus = async (orderId, { status, note }) => {
+export const updateOrderStatus = async (
+  orderId,
+  { status, note },
+  organizationId
+) => {
   return prisma.$transaction(async (tx) => {
-    const currentOrder = await getLockedOrder(tx, orderId);
-    const allowedStatuses = allowedTransitions[currentOrder.status] ?? [];
+    const currentOrder = await getLockedOrder(
+      tx,
+      orderId,
+      organizationId
+    );
+
+    const allowedStatuses =
+      allowedTransitions[currentOrder.status] ?? [];
 
     if (!allowedStatuses.includes(status)) {
       throw new AppError(
@@ -383,8 +445,12 @@ export const updateOrderStatus = async (orderId, { status, note }) => {
     }
 
     const updatedOrder = await tx.order.update({
-      where: { id: orderId },
-      data: { status },
+      where: {
+        id: orderId,
+      },
+      data: {
+        status,
+      },
       include: {
         items: true,
         store: {
@@ -410,12 +476,23 @@ export const updateOrderStatus = async (orderId, { status, note }) => {
   });
 };
 
-export const cancelOrder = async (orderId, { note } = {}) => {
-  // Database transaction
+export const cancelOrder = async (
+  orderId,
+  { note } = {},
+  organizationId
+) => {
   const result = await prisma.$transaction(async (tx) => {
-    const currentOrder = await getLockedOrder(tx, orderId);
+    const currentOrder = await getLockedOrder(
+      tx,
+      orderId,
+      organizationId
+    );
 
-    if (["DELIVERED", "CANCELLED"].includes(currentOrder.status)) {
+    if (
+      ["DELIVERED", "CANCELLED"].includes(
+        currentOrder.status
+      )
+    ) {
       throw new AppError(
         `Order with status ${currentOrder.status} cannot be cancelled`,
         409
@@ -430,7 +507,9 @@ export const cancelOrder = async (orderId, { note } = {}) => {
     }
 
     const orderItems = await tx.orderItem.findMany({
-      where: { orderId },
+      where: {
+        orderId,
+      },
       select: {
         productId: true,
         quantity: true,
@@ -441,7 +520,6 @@ export const cancelOrder = async (orderId, { note } = {}) => {
       a.productId.localeCompare(b.productId)
     );
 
-    // Release reserved inventory
     for (const item of sortedItems) {
       const updatedRows = await tx.$executeRaw`
         UPDATE inventories
@@ -463,8 +541,12 @@ export const cancelOrder = async (orderId, { note } = {}) => {
     }
 
     const updatedOrder = await tx.order.update({
-      where: { id: orderId },
-      data: { status: "CANCELLED" },
+      where: {
+        id: orderId,
+      },
+      data: {
+        status: "CANCELLED",
+      },
       include: {
         items: true,
         store: {
@@ -486,7 +568,6 @@ export const cancelOrder = async (orderId, { note } = {}) => {
       },
     });
 
-    // Get affected inventory IDs inside transaction
     const affectedInventory = await tx.inventory.findMany({
       where: {
         storeId: currentOrder.storeId,
@@ -501,12 +582,13 @@ export const cancelOrder = async (orderId, { note } = {}) => {
 
     return {
       order: updatedOrder,
-      inventoryIds: affectedInventory.map((item) => item.id),
+      inventoryIds: affectedInventory.map(
+        (item) => item.id
+      ),
       storeId: currentOrder.storeId,
     };
   });
 
-  // Invalidate Redis cache only after transaction commits
   await invalidateInventoryCache({
     inventoryIds: result.inventoryIds,
     storeIds: [result.storeId],
@@ -515,10 +597,18 @@ export const cancelOrder = async (orderId, { note } = {}) => {
   return result.order;
 };
 
-export const getOrderHistory = async (orderId) => {
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    select: { id: true },
+export const getOrderHistory = async (
+  orderId,
+  organizationId
+) => {
+  const order = await prisma.order.findFirst({
+    where: {
+      id: orderId,
+      organizationId,
+    },
+    select: {
+      id: true,
+    },
   });
 
   if (!order) {
@@ -526,7 +616,11 @@ export const getOrderHistory = async (orderId) => {
   }
 
   return prisma.orderStatusHistory.findMany({
-    where: { orderId },
-    orderBy: { createdAt: "asc" },
+    where: {
+      orderId,
+    },
+    orderBy: {
+      createdAt: "asc",
+    },
   });
 };

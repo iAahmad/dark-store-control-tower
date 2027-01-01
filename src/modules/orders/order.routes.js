@@ -214,12 +214,6 @@
  *       - Orders
  *
  *     parameters:
- *       - in: query
- *         name: organizationId
- *         schema:
- *           type: string
- *           format: uuid
- *         description: Filter orders by organization ID
  *
  *       - in: query
  *         name: storeId

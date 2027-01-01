@@ -15,8 +15,6 @@ const orderStatusSchema = z.enum([
 ]);
 
 export const createOrderSchema = z.object({
-  organizationId: uuidSchema,
-
   customerName: z.string().trim().min(2).max(100),
 
   customerPhone: z.string().trim().min(10).max(20),
@@ -37,11 +35,8 @@ export const createOrderSchema = z.object({
       quantity: z.number().int().positive(),
     })
   ).min(1).max(50),
-
 }).superRefine((data, ctx) => {
-  const productIds = data.items.map(
-    (item) => item.productId
-  );
+  const productIds = data.items.map((item) => item.productId);
 
   if (new Set(productIds).size !== productIds.length) {
     ctx.addIssue({
@@ -70,8 +65,6 @@ export const cancelOrderSchema = z.object({
 });
 
 export const orderQuerySchema = z.object({
-  organizationId: uuidSchema.optional(),
-
   storeId: uuidSchema.optional(),
 
   status: orderStatusSchema.optional(),

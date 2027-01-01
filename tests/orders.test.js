@@ -32,8 +32,13 @@ describe("Orders API", () => {
   let organizationCity;
   let store;
   let serviceZoneId;
+
   let product;
   let inventory;
+
+  let concurrentProduct;
+  let concurrentInventory;
+
   let createdOrderId;
 
   const uniqueId = randomUUID();
@@ -120,7 +125,6 @@ describe("Orders API", () => {
 
     accessToken = await generateAccessToken(user);
 
-    // Create another organization to test tenant isolation.
     otherOrganization = await prisma.organization.create({
       data: {
         name: `Other Order Test Org ${uniqueId}`,
@@ -213,6 +217,28 @@ describe("Orders API", () => {
         lowStockThreshold: 5,
       },
     });
+
+    // Separate product for concurrent reservation testing.
+    concurrentProduct = await prisma.product.create({
+      data: {
+        organizationId: organization.id,
+        sku: `CONCURRENT-SKU-${uniqueId}`,
+        name: `Concurrent Test Product ${uniqueId}`,
+        unit: "PCS",
+        price: 100,
+        mrp: 150,
+      },
+    });
+
+    concurrentInventory = await prisma.inventory.create({
+      data: {
+        storeId: store.id,
+        productId: concurrentProduct.id,
+        onHand: 10,
+        reserved: 0,
+        lowStockThreshold: 2,
+      },
+    });
   });
 
   after(async () => {
@@ -245,6 +271,19 @@ describe("Orders API", () => {
       });
     }
 
+    if (concurrentInventory) {
+      await deleteCache(
+        inventoryDetailCacheKey(concurrentInventory.id),
+        storeInventoryCacheKey(store.id)
+      );
+
+      await prisma.inventory.deleteMany({
+        where: {
+          id: concurrentInventory.id,
+        },
+      });
+    }
+
     if (serviceZoneId) {
       await prisma.$executeRaw`
         DELETE FROM service_zones
@@ -256,6 +295,14 @@ describe("Orders API", () => {
       await prisma.product.deleteMany({
         where: {
           id: product.id,
+        },
+      });
+    }
+
+    if (concurrentProduct) {
+      await prisma.product.deleteMany({
+        where: {
+          id: concurrentProduct.id,
         },
       });
     }
@@ -536,6 +583,74 @@ describe("Orders API", () => {
       Number(inventoryAfter.reserved),
       Number(inventoryBefore.reserved)
     );
+  });
+
+  // ============================================
+  // CONCURRENT INVENTORY RESERVATION TESTS
+  // ============================================
+
+  it("should prevent overselling during concurrent order creation", async () => {
+    const createConcurrentOrder = () =>
+      authenticatedRequest
+        .post("/api/v1/orders")
+        .send({
+          ...orderPayload(),
+          items: [
+            {
+              productId: concurrentProduct.id,
+              quantity: 7,
+            },
+          ],
+        });
+
+    const responses = await Promise.all([
+      createConcurrentOrder(),
+      createConcurrentOrder(),
+    ]);
+
+    const successfulResponses = responses.filter(
+      (response) => response.status === 201
+    );
+
+    const conflictResponses = responses.filter(
+      (response) => response.status === 409
+    );
+
+    assert.equal(successfulResponses.length, 1);
+    assert.equal(conflictResponses.length, 1);
+
+    const updatedInventory = await prisma.inventory.findUnique({
+      where: {
+        id: concurrentInventory.id,
+      },
+    });
+
+    assert.equal(Number(updatedInventory.onHand), 10);
+    assert.equal(Number(updatedInventory.reserved), 7);
+
+    const available =
+      Number(updatedInventory.onHand) -
+      Number(updatedInventory.reserved);
+
+    assert.equal(available, 3);
+
+    const orders = await prisma.order.findMany({
+      where: {
+        organizationId: organization.id,
+        items: {
+          some: {
+            productId: concurrentProduct.id,
+          },
+        },
+      },
+      include: {
+        items: true,
+      },
+    });
+
+    assert.equal(orders.length, 1);
+    assert.equal(orders[0].items.length, 1);
+    assert.equal(orders[0].items[0].quantity, 7);
   });
 
   // ============================================
