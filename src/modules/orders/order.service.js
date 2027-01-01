@@ -1,8 +1,10 @@
 
 import { randomUUID } from "node:crypto";
+
 import { prisma } from "../../config/prisma.js";
 import AppError from "../../utils/AppError.js";
 import { invalidateInventoryCache } from "../inventory/inventory.cache.js";
+import { emitToOrganization } from "../../sockets/index.js";
 
 const getAmountInPaise = (amount) =>
   Math.round(Number(amount) * 100);
@@ -342,6 +344,15 @@ export const createOrder = async (
     storeIds: [result.storeId],
   });
 
+  emitToOrganization(organizationId, "order:created", {
+    orderId: result.order.id,
+    orderNumber: result.order.orderNumber,
+    status: result.order.status,
+    storeId: result.storeId,
+    total: result.order.total,
+    createdAt: result.order.createdAt,
+  });
+
   return result.order;
 };
 
@@ -427,19 +438,21 @@ export const updateOrderStatus = async (
   { status, note },
   organizationId
 ) => {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const currentOrder = await getLockedOrder(
       tx,
       orderId,
       organizationId
     );
 
+    const previousStatus = currentOrder.status;
+
     const allowedStatuses =
-      allowedTransitions[currentOrder.status] ?? [];
+      allowedTransitions[previousStatus] ?? [];
 
     if (!allowedStatuses.includes(status)) {
       throw new AppError(
-        `Order cannot move from ${currentOrder.status} to ${status}`,
+        `Order cannot move from ${previousStatus} to ${status}`,
         409
       );
     }
@@ -466,14 +479,31 @@ export const updateOrderStatus = async (
     await tx.orderStatusHistory.create({
       data: {
         orderId,
-        fromStatus: currentOrder.status,
+        fromStatus: previousStatus,
         toStatus: status,
         note: note ?? null,
       },
     });
 
-    return updatedOrder;
+    return {
+      order: updatedOrder,
+      previousStatus,
+    };
   });
+
+  emitToOrganization(
+    organizationId,
+    "order:status-updated",
+    {
+      orderId: result.order.id,
+      orderNumber: result.order.orderNumber,
+      previousStatus: result.previousStatus,
+      status: result.order.status,
+      updatedAt: result.order.updatedAt,
+    }
+  );
+
+  return result.order;
 };
 
 export const cancelOrder = async (
@@ -592,6 +622,14 @@ export const cancelOrder = async (
   await invalidateInventoryCache({
     inventoryIds: result.inventoryIds,
     storeIds: [result.storeId],
+  });
+
+  emitToOrganization(organizationId, "order:cancelled", {
+    orderId: result.order.id,
+    orderNumber: result.order.orderNumber,
+    status: result.order.status,
+    storeId: result.storeId,
+    cancelledAt: result.order.updatedAt,
   });
 
   return result.order;
